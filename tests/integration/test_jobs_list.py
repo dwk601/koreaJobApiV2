@@ -47,11 +47,12 @@ async def test_list_default_sort_newest(list_world: AsyncClient) -> None:
     assert r.status_code == 200, r.text
     body = r.json()
     assert "items" in body and "facets" in body
-    assert body["total_estimated"] >= 5
-    # The most-recent post_date should appear first. seed-bi-1 is 2026-05-12
-    # which is the latest parsed date among the seed.
-    assert body["items"][0]["record_id"] == "seed-bi-1"
-    assert body["items"][0]["location_state"] == "GA"
+    assert body["total_estimated"] >= 6
+    # The most-recent post_date should appear first. The SimplyHired seed is
+    # 2026-05-13, proving the API/index accepts the new ETL source.
+    assert body["items"][0]["record_id"] == "simplyhired-abc123KEY"
+    assert body["items"][0]["source"] == "simplyhired"
+    assert body["items"][0]["location_state"] == "NJ"
 
 
 async def test_list_filter_by_language_returns_only_korean(list_world: AsyncClient) -> None:
@@ -77,9 +78,15 @@ async def test_list_facets_match_distribution(list_world: AsyncClient) -> None:
     r = await list_world.get("/api/v1/jobs")
     body = r.json()
     fac = body["facets"]
-    # All 5 seed rows grouped by source.
-    assert fac["source"] == {"gtksa": 2, "indeed": 1, "linkedin": 1, "koreadaily": 1}
-    assert fac["language"] == {"english": 2, "korean": 2, "bilingual": 1}
+    # All 6 seed rows grouped by source, including the new SimplyHired ETL source.
+    assert fac["source"] == {
+        "gtksa": 2,
+        "indeed": 1,
+        "linkedin": 1,
+        "koreadaily": 1,
+        "simplyhired": 1,
+    }
+    assert fac["language"] == {"english": 2, "korean": 2, "bilingual": 2}
     # Salary buckets — only seed-eng-1 (max=100k, 80k_120k) and seed-bi-1
     # (max=55k, 40k_80k) have yearly data; seed-eng-hourly has max=25 (under_40k)
     # but it's hourly so the bucket logic groups by raw salary_max anyway.
@@ -89,6 +96,15 @@ async def test_list_facets_match_distribution(list_world: AsyncClient) -> None:
     assert buckets["40k_80k"] == 1
     assert buckets["free"] == 1  # seed-kor-1 has no salary_max
     assert sum(buckets.values()) == body["total_estimated"]
+
+
+async def test_list_filter_by_simplyhired_source(list_world: AsyncClient) -> None:
+    r = await list_world.get("/api/v1/jobs", params={"source": "simplyhired"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total_estimated"] == 1
+    assert [item["record_id"] for item in body["items"]] == ["simplyhired-abc123KEY"]
+    assert body["facets"]["source"] == {"simplyhired": 1}
 
 
 async def test_list_cursor_paginates_with_limit_1(list_world: AsyncClient) -> None:

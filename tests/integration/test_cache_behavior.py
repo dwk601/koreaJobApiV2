@@ -51,7 +51,7 @@ async def test_stats_populate_then_hit_is_served_from_cache(
     r1 = await client_with_cache.get("/api/v1/jobs/stats")
     assert r1.status_code == 200, r1.text
     body1 = r1.json()
-    assert body1["total_jobs"] == 5
+    assert body1["total_jobs"] == 6
 
     # The cache key should now exist under the documented prefix.
     redis = get_redis()
@@ -156,7 +156,7 @@ async def test_stats_endpoint_still_serves_when_redis_down(
         r = await client_with_broken_redis.get("/api/v1/jobs/stats")
         assert r.status_code == 200, r.text
         body = r.json()
-        assert body["total_jobs"] == 5
+        assert body["total_jobs"] == 6
 
 
 async def test_detail_endpoint_still_serves_when_redis_down(

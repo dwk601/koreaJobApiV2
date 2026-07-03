@@ -9,7 +9,7 @@
 --   1. ETL-owned DDL (mirrors /home/dwk/code/usKoreaJob/etl/load/loader.py).
 --      apiV2 never creates these tables in production — they are owned by
 --      the ETL pipeline — but dev environments need them to exist somewhere.
---   2. 25 realistic rows covering every source, language, salary shape,
+--   2. 26 realistic rows covering every source, language, salary shape,
 --      and a representative slice of the 16 job categories. Used to
 --      smoke-test the API and to drive the Meilisearch reindex.
 --
@@ -338,7 +338,18 @@ VALUES
  'Coordinate in-home care across greater Seattle.', 49,
  '["caregiver", "healthcare"]'::jsonb,
  'english', '2026-05-02', '2026-05-02 12:00:00+00',
- '{"record_id": "seed-025", "schema_version": "1.0"}'::jsonb)
+ '{"record_id": "seed-025", "schema_version": "1.0"}'::jsonb),
+
+-- 26. simplyhired / bilingual / hourly 24-29 / NJ
+('simplyhired-abc123KEY', 'simplyhired',
+ 'QA Coordinator (Korean-English Bilingual)',
+ 'Bluu.Inc', false,
+ '{"raw": "Hackensack, NJ", "city": "Hackensack", "state": "NJ"}'::jsonb,
+ '{"min": 24.0, "max": 29.0, "unit": "hourly", "currency": "USD", "parsed": true, "raw": "$24 - $29 an hour"}'::jsonb,
+ 'Korean-English bilingual QA Coordinator role.', 45,
+ '["office", "manufacturing"]'::jsonb,
+ 'bilingual', '2026-05-13', '2026-05-13 13:00:00+00',
+ '{"record_id": "simplyhired-abc123KEY", "schema_version": "1.0", "source_url": "https://www.simplyhired.com/job/abc123KEY"}'::jsonb)
 
 ON CONFLICT (record_id) DO NOTHING;
 

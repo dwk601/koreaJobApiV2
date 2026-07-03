@@ -90,16 +90,22 @@ async def test_stats_numbers_match_seed(client: AsyncClient) -> None:
     assert r.status_code == 200
     body = r.json()
 
-    assert body["total_jobs"] == 5
+    assert body["total_jobs"] == 6
 
-    assert body["by_source"] == {"gtksa": 2, "indeed": 1, "linkedin": 1, "koreadaily": 1}
-    assert body["by_language"] == {"english": 2, "korean": 2, "bilingual": 1}
+    assert body["by_source"] == {
+        "gtksa": 2,
+        "indeed": 1,
+        "linkedin": 1,
+        "koreadaily": 1,
+        "simplyhired": 1,
+    }
+    assert body["by_language"] == {"english": 2, "korean": 2, "bilingual": 2}
 
     # job_category counts (sum across rows; each tag counted once per row).
     cats = body["by_category"]
-    assert cats["office"] == 2
+    assert cats["office"] == 3
     assert cats["warehouse"] == 2
-    assert cats["manufacturing"] == 2
+    assert cats["manufacturing"] == 3
     assert cats["retail"] == 1
     assert cats["healthcare"] == 1
     assert cats["delivery"] == 1

@@ -1,6 +1,6 @@
 # Local development stack for apiV2.
 #
-# Brings up Postgres (with the ETL-style schema + 25 seed rows auto-loaded),
+# Brings up Postgres (with the ETL-style schema + 26 seed rows auto-loaded),
 # Redis, Meilisearch, the API itself, and a one-shot sync container that
 # initialises the Meili index and does a full reindex from the seed data.
 #
@@ -23,7 +23,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       # Auto-run on first initialisation (volume empty). Creates table,
-      # indexes, and 25 seed rows. Re-run `docker compose down -v` to
+      # indexes, and 26 seed rows. Re-run `docker compose down -v` to
       # re-trigger.
       - ./tests/fixtures/seed.sql:/docker-entrypoint-initdb.d/00-seed.sql:ro
     healthcheck:

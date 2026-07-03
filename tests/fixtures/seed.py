@@ -103,6 +103,25 @@ SEED_ROWS: list[dict[str, Any]] = [
         "scraped_at": datetime(2026, 5, 9, 15, 0, tzinfo=UTC),
         "meta": {"record_id": "seed-kor-2", "schema_version": "1.0"},
     },
+    # SimplyHired, bilingual source added by ETL expansion, parsed hourly salary
+    {
+        "record_id": "simplyhired-abc123KEY",
+        "source": "simplyhired",
+        "title": "QA Coordinator (Korean-English Bilingual)",
+        "company": "Bluu.Inc",
+        "company_inferred": False,
+        "location": {"raw": "Hackensack, NJ", "city": "Hackensack", "state": "NJ"},
+        "salary": {"min": 24.0, "max": 29.0, "unit": "hourly",
+                   "currency": "USD", "parsed": True, "raw": "$24 - $29 an hour"},
+        "description": "Korean-English bilingual QA Coordinator role.",
+        "description_length": 45,
+        "job_category": ["office", "manufacturing"],
+        "language": "bilingual",
+        "post_date": date(2026, 5, 13),
+        "scraped_at": datetime(2026, 5, 13, 13, 0, tzinfo=UTC),
+        "link": "https://www.simplyhired.com/job/abc123KEY",
+        "meta": {"record_id": "simplyhired-abc123KEY", "schema_version": "1.0"},
+    },
 ]
 
 

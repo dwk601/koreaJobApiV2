@@ -41,11 +41,17 @@ async def test_facets_unfiltered_match_all_seed(facets_world: AsyncClient) -> No
     r = await facets_world.get("/api/v1/jobs/facets")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["total_estimated"] == 5
+    assert body["total_estimated"] == 6
 
     fac = body["facets"]
-    assert fac["source"] == {"gtksa": 2, "indeed": 1, "linkedin": 1, "koreadaily": 1}
-    assert fac["language"] == {"english": 2, "korean": 2, "bilingual": 1}
+    assert fac["source"] == {
+        "gtksa": 2,
+        "indeed": 1,
+        "linkedin": 1,
+        "koreadaily": 1,
+        "simplyhired": 1,
+    }
+    assert fac["language"] == {"english": 2, "korean": 2, "bilingual": 2}
     # Salary buckets sum to the total.
     assert sum(fac["salary_bucket"].values()) == body["total_estimated"]
 

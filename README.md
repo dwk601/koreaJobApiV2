@@ -79,7 +79,7 @@ uv run pytest -q -k "not integration"   # unit only (no Docker required)
 
 ## Local stack (`docker compose`)
 
-The provided `docker-compose.dev.yml` spins up the whole stack and does a one-shot reindex against 25 seed rows:
+The provided `docker-compose.dev.yml` spins up the whole stack and does a one-shot reindex against 26 seed rows:
 
 ```bash
 docker compose -f docker-compose.dev.yml up --build
@@ -87,7 +87,7 @@ docker compose -f docker-compose.dev.yml up --build
 
 What happens on first start:
 
-1. Postgres 17 initialises with `tests/fixtures/seed.sql` — creates `job_postings`, the ETL index set, and loads 25 rows covering every source, language, and salary shape.
+1. Postgres 17 initialises with `tests/fixtures/seed.sql` — creates `job_postings`, the ETL index set, and loads 26 rows covering every source, language, and salary shape, including the SimplyHired ETL provider.
 2. Redis 7 and Meilisearch v1.10 start and become healthy.
 3. The `api` container runs Alembic (`ALEMBIC_MODE=stamp` in dev) and starts uvicorn on port 8000.
 4. The `sync` one-shot runs `init-index` then `reindex full`, exits 0.
@@ -187,6 +187,9 @@ Examples (assumes the compose stack on port 58000):
 # English full-text search with filter + facets
 curl -s 'http://localhost:58000/api/v1/jobs?q=pharmacy&source=indeed&limit=5' | jq
 
+# New SimplyHired ETL provider
+curl -s 'http://localhost:58000/api/v1/jobs?source=simplyhired&limit=5' | jq
+
 # Korean prefix search
 curl -s 'http://localhost:58000/api/v1/jobs?q=현대&limit=5' | jq
 
@@ -206,7 +209,7 @@ Response shape:
 {
   "items": [ /* JobSummary[] */ ],
   "facets": {
-    "source":         {"gtksa": 3, "indeed": 3, "linkedin": 3, "...": 0},
+    "source":         {"gtksa": 3, "indeed": 3, "simplyhired": 1, "...": 0},
     "language":       {"korean": 11, "english": 10, "bilingual": 4},
     "job_category":   {"office": 8, "warehouse": 4, "...": 0},
     "location_state": {"CA": 6, "GA": 3, "...": 0},
@@ -236,8 +239,8 @@ curl -s http://localhost:58000/api/v1/jobs/stats | jq
 
 ```json
 {
-  "total_jobs": 25,
-  "by_source":   {"gtksa": 3, "indeed": 3, "...": 0},
+  "total_jobs": 26,
+  "by_source":   {"gtksa": 3, "indeed": 3, "simplyhired": 1, "...": 0},
   "by_language": {"korean": 11, "...": 0},
   "by_category": {"office": 8, "...": 0},
   "salary_stats": {
