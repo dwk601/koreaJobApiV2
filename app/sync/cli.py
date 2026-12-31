@@ -24,7 +24,7 @@ from app.db.engine import close_engine, get_sessionmaker
 from app.logging import configure_logging, get_logger
 from app.search.index_config import build_index_settings
 from app.search.meili import close_meili, get_meili_client, with_retries
-from app.sync.runner import full_reindex, incremental_reindex
+from app.sync.runner import full_reindex, incremental_reindex, sync_lock
 
 app = typer.Typer(add_completion=False, help="apiV2 sync worker")
 reindex_app = typer.Typer(add_completion=False, help="Reindex commands")
@@ -49,29 +49,32 @@ async def _init_index() -> None:
                 # even more confusing way.
                 if exc.code != "index_not_found":
                     raise
+                await lease.ensure()
                 await client.create_index(
                     settings.meili_index_name,
                     primary_key="id",
                     wait=True,
                 )
 
-        await with_retries("meili.create_index", _create)
-
         index = client.index(settings.meili_index_name)
 
         async def _update() -> None:
+            await lease.ensure()
             task = await index.update_settings(build_index_settings())
-            await client.wait_for_task(task.task_uid, timeout_in_ms=60_000)
+            await client.wait_for_task(
+                task.task_uid, timeout_in_ms=60_000, raise_for_status=True
+            )
 
-        await with_retries("meili.update_settings", _update)
+        async with sync_lock(get_redis(), settings.sync_lock_ttl) as lease:
+            if not lease:
+                raise RuntimeError("init-index could not obtain the sync lock")
+            await with_retries("meili.create_index", _create)
+            await with_retries("meili.update_settings", _update)
 
-        logger.info(
-            "meili.init_index.ok",
-            index=settings.meili_index_name,
-            url=settings.meili_url,
-        )
+        logger.info("meili.init_index.ok", index=settings.meili_index_name)
     finally:
         await close_meili()
+        await close_redis()
 
 
 @app.command("init-index")
@@ -82,8 +85,11 @@ def init_index() -> None:
 
 
 async def _ensure_index_and_run(op: str) -> dict[str, int]:
-    """Shared prelude for reindex commands: ensure index + open clients."""
-    await _init_index()  # idempotent; resets module client in finally
+    """Open clients and run one reindex.
+
+    The live index is not touched here: a rebuild brings its own settings, and
+    a delta that finds no index rebuilds under the lock.
+    """
     sm = get_sessionmaker()
     meili = get_meili_client()
     redis = get_redis()
@@ -100,7 +106,7 @@ async def _ensure_index_and_run(op: str) -> dict[str, int]:
 
 @reindex_app.command("full")
 def reindex_full() -> None:
-    """Push every row from Postgres to Meilisearch."""
+    """Rebuild the index from the open Postgres rows and swap it in."""
     configure_logging(get_settings().log_level)
     result = asyncio.run(_ensure_index_and_run("full"))
     typer.echo(f"full reindex: {result}")
@@ -108,7 +114,7 @@ def reindex_full() -> None:
 
 @reindex_app.command("incremental")
 def reindex_incremental() -> None:
-    """Push rows whose ``updated_at`` is past the stored watermark."""
+    """Apply rows changed since the stored watermark."""
     configure_logging(get_settings().log_level)
     result = asyncio.run(_ensure_index_and_run("incremental"))
     typer.echo(f"incremental reindex: {result}")

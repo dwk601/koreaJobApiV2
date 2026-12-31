@@ -29,7 +29,7 @@ flowchart LR
     API -->|detail · stats · /ready| PG[(Postgres job_postings)]
     API -->|cache · rate-limit| Redis[(Redis 7)]
     Sync[Sync Worker CLI cron] -->|read updated rows| PG
-    Sync -->|batched upsert| Meili
+    Sync -->|swap rebuild · upsert · delete| Meili
     Sync -->|watermark · lock| Redis
 ```
 
@@ -67,12 +67,11 @@ uv run python -m app.sync.cli reindex full
 uv run fastapi dev app/main.py
 ```
 
-Linters + tests:
+Linters + tests (see [Testing](#testing)):
 
 ```bash
-uv run ruff check .            # lint
-uv run pytest -q               # full suite (unit + integration)
-uv run pytest -q -k "not integration"   # unit only (no Docker required)
+uv run ruff check .
+uv run pytest -q
 ```
 
 ---
@@ -131,8 +130,8 @@ All configuration is loaded by `pydantic-settings` from the environment, with `.
 | `DATABASE_URL`                   | `postgresql+asyncpg://dev:devpassword@localhost:5432/job` | Async SQLAlchemy DSN |
 | `REDIS_URL`                      | `redis://localhost:6379/0`                      | Cache + rate-limit |
 | `REDIS_MAX_CONNECTIONS`          | `10`                                            | Pool size |
-| `REDIS_SOCKET_TIMEOUT`           | `5`                                             | Seconds |
-| `REDIS_SOCKET_CONNECT_TIMEOUT`   | `5`                                             | Seconds |
+| `REDIS_SOCKET_TIMEOUT`           | `1`                                             | Seconds; keep short so outages fail open fast |
+| `REDIS_SOCKET_CONNECT_TIMEOUT`   | `1`                                             | Seconds |
 | `MEILI_URL`                      | `http://localhost:7700`                         | Meilisearch endpoint |
 | `MEILI_MASTER_KEY`               | —                                               | Admin key for writes |
 | `MEILI_INDEX_NAME`               | `jobs`                                          | Index name |
@@ -149,7 +148,7 @@ All configuration is loaded by `pydantic-settings` from the environment, with `.
 | `CACHE_TTL_DETAIL`               | `300`                                           | Seconds |
 | `SYNC_BATCH_SIZE`                | `500`                                           | Rows per Meili batch |
 | `SYNC_LOCK_TTL`                  | `3600`                                          | Seconds — prevents overlapping syncs |
-| `SYNC_DESCRIPTION_MAX_BYTES`     | `4096`                                          | Truncate description in Meili docs |
+| `SYNC_OVERLAP_SECONDS`           | `3600`                                          | Replay window behind the incremental watermark |
 | `ALEMBIC_MODE`                   | `upgrade` (via `entrypoint.sh`)                 | `upgrade` (default), `stamp`, or `skip` |
 
 ---
@@ -176,6 +175,19 @@ Rate-limited responses (HTTP 429) include `Retry-After` and `X-RateLimit-*` head
 | GET    | `/api/v1/jobs/stats`              | Postgres         | Aggregates                               |
 | GET    | `/api/v1/jobs/{id:int}`           | Postgres         | Detail by numeric id                     |
 | GET    | `/api/v1/jobs/record/{record_id}` | Postgres         | Detail by scraper-stable `record_id`     |
+
+### Data exposed
+
+The API works before and after the ETL schema migration. It never returns or indexes full listing
+text or contact details: `description` and `excerpt` hold the same excerpt (280 characters or
+fewer; derived and redacted from legacy `description` when no excerpt is stored) and `contact` is
+always `null`. Detail responses also carry `source_job_id`, `first_seen`, `last_seen`, `closed` and
+`likely_duplicate`. Closed listings stay available by id and `record_id` but are excluded from
+list, facets, suggestions and stats. Undated listings use `first_seen` for recency and date
+filters, and `post_date_to` is inclusive.
+
+Known limitation: salary filters, sorting and bucket counts compare raw amounts, so hourly, monthly
+and yearly pay are mixed. Salary sorting also stops paging at listings without a salary.
 
 ### `GET /api/v1/jobs`
 
@@ -268,30 +280,43 @@ The sync worker shares the same Docker image as the API — just the command dif
 ### Commands
 
 ```bash
-# Idempotent: creates the Meili index if missing and applies settings.
+# Optional: creates the index if missing and applies settings. Does not enable search.
 python -m app.sync.cli init-index
 
-# Full rebuild from Postgres. Wipes and re-pushes every row.
+# Full rebuild: open rows go into a temporary index that is swapped in only
+# after every task and the document count check out.
 python -m app.sync.cli reindex full
 
-# Delta sync — pushes rows whose `updated_at` exceeds the stored watermark.
-# Fast, runs every 15 minutes in production.
+# Delta sync: upserts open rows and deletes closed ones changed since the
+# watermark (minus SYNC_OVERLAP_SECONDS). Rebuilds if the watermark is
+# missing or the live index doesn't match the verified rebuild.
 python -m app.sync.cli reindex incremental
 ```
 
 ### Cadence (production)
 
 - Every 15 min → `reindex incremental`
-- Nightly 03:00 → `reindex full`
+- Nightly 05:00 UTC → `reindex full` (after the 03:00 UTC ETL run)
 
-Both advisory-lock the same Redis key (`sync:jobs:lock`, TTL 3600 s) so they never overlap.
+All three commands use `sync:jobs:lock` in Redis (TTL 3600 s). Incremental skips when busy;
+full waits; `init-index` reports an error. The worker checks ownership before each write and
+atomically checks the token when saving the watermark, cache generation and full rebuild proof.
+Loss of ownership stops subsequent writes; already submitted Meili tasks cannot be recalled.
+A failed build or rejected swap leaves the previous verified index available. If the swap succeeded
+but the checkpoint failed, search fails closed until a full rebuild succeeds.
+
+`updated_at` is a transaction-start time, so incremental re-reads `SYNC_OVERLAP_SECONDS` (one hour)
+behind the watermark. This relies on the ETL keeping every load transaction under 30 minutes; do not
+lower the replay window below that bound. Successful changes advance
+`cache:jobs:generation`, so cached responses are dropped without flushing Redis.
 
 ### Watermark reset
 
-If the watermark gets out of step (e.g. after a DB restore), drop the Redis key and run a full reindex:
+After a DB restore, pause sync, invalidate the watermark and rebuild. Search returns 503 until
+the new checkpoint is saved:
 
 ```bash
-redis-cli DEL sync:jobs:watermark
+redis-cli DEL sync:jobs:v4:watermark
 python -m app.sync.cli reindex full
 ```
 
@@ -314,10 +339,30 @@ Deploy the whole stack as a single **Docker Compose** application in Coolify. Th
 | Service     | Role                                                                                   | Alembic          | Restart           |
 | ----------- | -------------------------------------------------------------------------------------- | ---------------- | ----------------- |
 | `api`       | FastAPI behind Coolify's Traefik (auto-TLS via `SERVICE_FQDN_API_8000`).               | `upgrade` (runs) | `unless-stopped`  |
-| `sync-init` | One-shot per deploy: `init-index` + `reindex incremental` (seeds on fresh install).    | `skip`           | `no`              |
-| `sync-cron` | Long-running **supercronic**: `*/15` incremental + `0 3 * * *` full, reads `deploy/crontab`. | `skip`       | `unless-stopped`  |
+| `sync-init` | One-shot per deploy: `reindex full` (sanitized rebuild; exits non-zero on failure).    | `skip`           | `no`              |
+| `sync-cron` | Long-running **supercronic**: `*/15` incremental + `0 5 * * *` full, reads `deploy/crontab`. | `skip`       | `unless-stopped`  |
 
-Overlap is safe because `app/sync/runner.py` advisory-locks the Redis key `sync:jobs:lock` (TTL = `SYNC_LOCK_TTL`, default 1 h).
+Overlap is safe because `app/sync/runner.py` locks the Redis key `sync:jobs:lock` (TTL = `SYNC_LOCK_TTL`, default 1 h).
+
+### Cutover from the previous release
+
+The old release indexed full listing text and contacts. Deploy in this order:
+
+1. Pause the old ETL and sync workers. Retire old API instances before opening traffic.
+2. Deploy this API. Detail and stats still read Postgres. List/search, facets and suggestions
+   return 503 `UPSTREAM_UNAVAILABLE` (even on cache hits) until the v4 watermark and rebuild
+   proof match the live index. Neither `init-index` nor a previous release's watermark suffices.
+3. Confirm `sync-init` exited 0 and smoke-test search, not just `/ready` (dependency health).
+   If initialization failed, fix the cause and rerun `python -m app.sync.cli reindex full`.
+   Only the verified full swap establishes trust; all searches also filter by document version.
+4. Run the ETL schema migration.
+5. Before the first ETL load, get the owner's consent for legacy cleanup and take a backup.
+6. Then remove old derived stores (previous Meilisearch dumps/snapshots, Redis persistence files,
+   ETL artifacts and logs).
+
+web-v2 keeps its own fetch cache (job detail 300 s, stats 300 s, facets 120 s, list 60 s,
+suggestions 30 s). Old detail content can be served from it after step 2: redeploy web-v2 or purge
+its cache, then check a job page.
 
 ### Prerequisites
 
@@ -355,10 +400,10 @@ From the Coolify UI → `sync-cron` service → **Execute command**:
 python -m app.sync.cli reindex full
 ```
 
-or drop the Redis watermark first to force a full delta on the next incremental tick:
+or invalidate the watermark to force the next incremental tick to rebuild (search unavailable until then):
 
 ```bash
-redis-cli -u "$REDIS_URL" DEL sync:jobs:watermark
+redis-cli -u "$REDIS_URL" DEL sync:jobs:v4:watermark
 ```
 
 ### One-time Alembic stamp (only needed when provisioning a brand-new Postgres whose schema was populated by the ETL out-of-band)
@@ -388,7 +433,7 @@ curl -s http://localhost:58000/ready | jq
 ```
 
 - `"postgres": "unhealthy"` — verify `DATABASE_URL`, container network, PG not in recovery mode.
-- `"redis": "unhealthy"` — verify `REDIS_URL`. Note: the API still serves all endpoints when Redis is down (cache + rate-limit fail open); only `/ready` flips to 503.
+- `"redis": "unhealthy"` — verify `REDIS_URL`. Detail and stats can bypass cache; search requires the Redis rebuild proof and returns 503.
 - `"meilisearch": "unhealthy"` — verify `MEILI_URL`, `MEILI_MASTER_KEY`. Search endpoints will return 503 until this is green again.
 
 ### Meilisearch out of sync with Postgres
@@ -396,29 +441,12 @@ curl -s http://localhost:58000/ready | jq
 Symptoms: `/api/v1/jobs/{id}` (PG) disagrees with `/api/v1/jobs` (Meili) for a specific record.
 
 ```bash
-# Force a full rebuild — overwrites every document.
+# Force a full rebuild — replaces the index, dropping orphans.
 python -m app.sync.cli reindex full
 ```
 
-If the index is obviously broken (wrong settings, wrong field types):
-
-```bash
-# From a one-off shell in the sync container:
-python -c "
-import asyncio
-from app.search.meili import get_meili_client
-from app.config import get_settings
-
-async def go():
-    s = get_settings()
-    c = get_meili_client(s)
-    await c.delete_index_if_exists(s.meili_index_name)
-
-asyncio.run(go())
-"
-python -m app.sync.cli init-index
-python -m app.sync.cli reindex full
-```
+The full rebuild applies fresh settings. Do not delete a working index first: its verified
+replacement can be built alongside it.
 
 ### Rate-limit 429s in dev
 
@@ -452,11 +480,10 @@ docker compose -f docker-compose.dev.yml logs -f api | jq -c
 ```bash
 uv run ruff check .
 uv run pytest -q
-uv run pytest -q -k "not integration"    # skip Docker-dependent tests
-uv run pytest -q tests/unit              # fast feedback loop
 ```
 
-Integration tests require Docker (they drive Postgres, Redis, and Meilisearch through testcontainers). They're marked with `@pytest.mark.integration` so they can be deselected in environments without Docker.
+The tests need Docker: they start their own Postgres, Redis and Meilisearch containers on random
+loopback ports with in-memory volumes and remove them afterwards.
 
 ---
 

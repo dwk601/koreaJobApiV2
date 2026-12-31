@@ -12,6 +12,8 @@ Contract::
 * A cache hit returns the deserialised value.
 * A cache miss calls ``loader``, serialises the result, writes it with
   ``ttl`` seconds, and returns the value.
+* Keys are prefixed with the response version and the sync generation, so
+  indexed changes and new releases never serve older entries.
 * Any Redis failure (connection / timeout / any ``RedisError``) is logged
   at WARN and treated as a miss — the loader is still called and the
   caller gets a correct answer, just slower.
@@ -24,6 +26,7 @@ from collections.abc import Awaitable, Callable
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from app.cache.keys import GENERATION_KEY, RESPONSE_VERSION
 from app.logging import get_logger
 
 _logger = get_logger(__name__)
@@ -43,6 +46,8 @@ async def get_or_set[T](
 
     # GET
     try:
+        generation = await redis.get(GENERATION_KEY) or "0"
+        key = f"{RESPONSE_VERSION}:{generation}:{key}"
         cached = await redis.get(key)
     except (RedisError, OSError) as exc:
         _logger.warning("cache.get.error", key=key, error=str(exc))

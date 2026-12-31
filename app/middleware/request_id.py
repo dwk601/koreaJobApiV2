@@ -80,6 +80,9 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
         method = request.method
         path = request.url.path
+        # Routing has not run yet, and even rejected IDs can contain contacts.
+        if path.startswith("/api/v1/jobs/record/"):
+            path = "/api/v1/jobs/record/{record_id}"
         self._logger.info("request.start", method=method, path=path)
 
         try:
