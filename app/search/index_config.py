@@ -7,7 +7,19 @@ truth — if you add a filter, you must also add the attribute here.
 """
 from __future__ import annotations
 
+from datetime import datetime
+
+from meilisearch_python_sdk import AsyncClient
+from meilisearch_python_sdk.errors import MeilisearchApiError
 from meilisearch_python_sdk.models.settings import MeilisearchSettings, TypoTolerance
+from redis.asyncio import Redis
+
+# Version both the per-document filter and the full rebuild checkpoint. Applying
+# settings to an old index does not mark its documents or establish readiness.
+DOCUMENT_VERSION = 3
+VERSION_FILTER = f"sanitized_version = {DOCUMENT_VERSION}"
+WATERMARK_KEY = f"sync:jobs:v{DOCUMENT_VERSION}:watermark"
+READY_KEY = f"sync:jobs:v{DOCUMENT_VERSION}:ready"
 
 # Order matters — Meilisearch weights matches higher up the list.
 SEARCHABLE: list[str] = ["title", "company", "description"]
@@ -24,6 +36,7 @@ SORTABLE: list[str] = [
 
 # Attributes we can filter by (and therefore request facet counts on).
 FILTERABLE: list[str] = [
+    "sanitized_version",
     "id",
     "source",
     "language",
@@ -45,6 +58,31 @@ TYPO_TOLERANCE = TypoTolerance(
     # Korean/English content has short tokens; keep defaults permissive.
     min_word_size_for_typos={"one_typo": 5, "two_typos": 9},
 )
+
+
+async def index_identity(client: AsyncClient, name: str) -> str | None:
+    """Meili's creation timestamp follows the index through a swap, not its UID."""
+    try:
+        index = await client.get_index(name)
+    except MeilisearchApiError as exc:
+        if exc.code != "index_not_found":
+            raise
+        return None
+    return f"{name}:{index.created_at.isoformat()}"
+
+
+async def verified_watermark(redis: Redis, client: AsyncClient, name: str) -> datetime | None:
+    """Reject stale Redis state after the live index is dropped or recreated."""
+    raw, proof = await redis.mget(WATERMARK_KEY, READY_KEY)
+    if not raw or not proof:
+        return None
+    try:
+        watermark = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if watermark.tzinfo is None or proof != await index_identity(client, name):
+        return None
+    return watermark
 
 
 def build_index_settings() -> MeilisearchSettings:

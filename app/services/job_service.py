@@ -10,15 +10,18 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from meilisearch_python_sdk import AsyncClient as MeiliClient
+from meilisearch_python_sdk.errors import MeilisearchError
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache.keys import make_key
 from app.cache.readthrough import get_or_set
 from app.config import Settings, get_settings
-from app.exceptions import NotFound, ValidationFailed
-from app.records import clean_title, language_of, redact
+from app.exceptions import NotFound, UpstreamUnavailable, ValidationFailed
+from app.records import clean_title, identifier, language_of, redact
 from app.repositories import job_postings_pg as repo
 from app.schemas.job import (
     Facets,
@@ -39,6 +42,7 @@ from app.search.cursor import (
     is_keyset_sort,
     ks_filter_for_next_page,
 )
+from app.search.index_config import VERSION_FILTER, verified_watermark
 from app.search.query import (
     FACET_ATTRS,
     SALARY_BUCKETS,
@@ -62,6 +66,21 @@ class JobService:
         self.cache = cache
         self.settings = settings or get_settings()
 
+    async def _require_index(self) -> None:
+        """Check the live rebuild proof before even a cached search response."""
+        if self.cache is None or self.meili is None:
+            raise UpstreamUnavailable("meilisearch")
+        try:
+            verified = await verified_watermark(
+                self.cache, self.meili, self.settings.meili_index_name
+            )
+        except RedisError as exc:
+            raise UpstreamUnavailable("redis") from exc
+        except (MeilisearchError, httpx.HTTPError, OSError) as exc:
+            raise UpstreamUnavailable("meilisearch") from exc
+        if verified is None:
+            raise UpstreamUnavailable("meilisearch", "Search index not ready")
+
     # ────────────── Detail / stats (Postgres) ──────────────
 
     async def get_detail_by_id(self, job_id: int) -> JobDetail:
@@ -81,6 +100,9 @@ class JobService:
         )
 
     async def get_detail_by_record_id(self, record_id: str) -> JobDetail:
+        if identifier(record_id) is None:
+            raise NotFound(message="Job not found")
+
         async def _load() -> JobDetail:
             row = await repo.get_by_record_id(self.session, record_id)
             if row is None:
@@ -118,9 +140,7 @@ class JobService:
         the attribute facets, and kicks off one filtered count per salary
         bucket in parallel.
         """
-        if self.meili is None:  # pragma: no cover
-            raise RuntimeError("JobService.facets requires a Meili client")
-
+        await self._require_index()
         cache_key = make_key("facets", query.model_dump(exclude_none=True))
 
         async def _compute() -> FacetsResponse:
@@ -137,8 +157,7 @@ class JobService:
 
     async def _facets_uncached(self, query: JobFacetsQuery) -> FacetsResponse:
         index = self.meili.index(self.settings.meili_index_name)
-        filters = build_filters(query)
-        filter_expr = join_filters(filters)
+        filter_expr = join_filters([VERSION_FILTER, *build_filters(query)])
 
         async def _bucket_count(bucket: str) -> int:
             b_filter = build_salary_bucket_filter(bucket)
@@ -182,8 +201,7 @@ class JobService:
         Returns deduped suggestions, preferring title matches over company
         matches when the normalized value appears as both.
         """
-        if self.meili is None:  # pragma: no cover - DI provides
-            raise RuntimeError("JobService.suggest requires a Meili client")
+        await self._require_index()
 
         prefix = (prefix or "").strip()
         if not prefix:
@@ -210,6 +228,7 @@ class JobService:
 
         res = await index.search(
             prefix,
+            filter=VERSION_FILTER,
             limit=fetch_limit,
             attributes_to_search_on=["title", "company"],
             attributes_to_retrieve=["title", "company"],
@@ -237,9 +256,7 @@ class JobService:
     # ────────────── Search / list (Meilisearch) ──────────────
 
     async def search_jobs(self, query: JobListQuery) -> JobListResponse:
-        if self.meili is None:  # pragma: no cover - DI always provides it
-            raise RuntimeError("JobService.search_jobs requires a Meili client")
-
+        await self._require_index()
         cache_key = make_key("list", query.model_dump(exclude_none=True))
 
         async def _compute() -> JobListResponse:
@@ -256,7 +273,7 @@ class JobService:
 
     async def _search_jobs_uncached(self, query: JobListQuery) -> JobListResponse:
         sort = query.resolved_sort()
-        filters = build_filters(query)
+        filters = [VERSION_FILTER, *build_filters(query)]
 
         # ── cursor handling ──
         page_number = 1

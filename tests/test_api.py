@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from meilisearch_python_sdk import AsyncClient
@@ -21,6 +22,7 @@ from app.sync.cli import _init_index
 from tests.conftest import add_job, upgrade
 
 JOBS = "/api/v1/jobs"
+CHECKPOINT = (runner.GENERATION_KEY, runner.WATERMARK_KEY, runner.READY_KEY)
 # Every way of writing an address that the shared ETL/API rule must remove.
 EMAILS = (
     "sentinel@sentinelmail.com",
@@ -39,7 +41,11 @@ EMAILS = (
     "sentinel at sentinelmail dot com",
     "sentinel 골뱅이 sentinelmail.com",
     "sentinel골뱅이sentinelmail",
+    "사용자@회사.한국", "user@domain.컴", "name [@] domain.com", "name at domain.ai",
+    "name 골뱅이 domain 닷컴", "name골뱅이domain.com", "name 골뱅이 domain 점 com",
+    "name@domain닷컴", "name<at>domain.com",
 )
+BENIGN = ["Cook @ Kim. Now", "Cashier@Duluth, GA", "Open @ 9, apply"]
 LEAK = "sentinel"
 
 
@@ -70,7 +76,7 @@ async def test_legacy_detail(db, api):
     job_id = await add_job(
         db, "legacy-1", description=text, contact="secret@example.com",
         title="Cook secret@example.com " + "long " * 100, meta={"raw": "secret@example.com"},
-        job_category=list(EMAILS),
+        job_category=[*EMAILS, *BENIGN],
         link="https://user:pw@example.com/p?token=abc&wr_id=5",
     )
     for path in (f"{JOBS}/{job_id}", f"{JOBS}/record/legacy-1"):
@@ -78,7 +84,7 @@ async def test_legacy_detail(db, api):
         assert response.status_code == 200, response.text
         job = response.json()
         assert "secret" not in response.text
-        assert job["job_category"] == []  # every variant removed entirely
+        assert job["job_category"] == BENIGN
         assert 0 < len(job["description"]) <= 280
         assert len(job["title"]) <= 280
         assert job["link"] == "https://example.com/p?wr_id=5"
@@ -91,41 +97,74 @@ async def test_legacy_detail(db, api):
     job = (await api.get(f"{JOBS}/record/legacy-2")).json()
     assert job["description"] != short
     assert (job["title"], job["language"]) == ("Untitled listing", "english")
-    assert LEAK not in (await api.get(f"{JOBS}/stats")).text
+    assert (await api.get(f"{JOBS}/stats")).json()["by_category"] == dict.fromkeys(BENIGN, 1)
     await reindex("full")
     listing = await api.get(JOBS)
     assert listing.status_code == 200 and LEAK not in listing.text
 
 
 async def test_debug_logs_hold_no_rows(db, api, capsys):
-    await add_job(db, "a", description="sentinel text", contact="sentinel@example.com")
+    await add_job(db, "a", description="Public excerpt with a private tail: sentinel text",
+                  company="sentinel<at>example.com", contact="sentinel@example.com")
     configure_logging("DEBUG")
     try:
         assert (await api.get(f"{JOBS}/record/a")).status_code == 200
+        await reindex("full")
+        docs = await get_meili_client().index(get_settings().meili_index_name).get_documents()
+        keys = [key async for key in get_redis().scan_iter("*:job:*")]
+        assert keys and LEAK not in str((keys, await get_redis().mget(keys), docs.results))
         assert LEAK not in capsys.readouterr().out
     finally:
         configure_logging("INFO")
 
 
-async def test_old_index_and_cache_are_sanitized(db, api):
-    """A deploy serves the previous release's index and cache until rebuilt."""
+async def test_old_index_and_cache_are_sanitized(db, api, monkeypatch):
     job_id = await add_job(db, "a")
-    await reindex("full")
     dirty = "sentinel@sentinelmail.com"
-    meili = get_meili_client()
-    index = meili.index(get_settings().meili_index_name)
-    old = {"id": job_id, "record_id": "a", "source": "indeed", "title": f"Cook {dirty}",
-           "company": dirty, "location_city": dirty, "location_state": dirty,
-           "salary_unit": dirty, "job_category": [dirty], "freshness_ts": 0}
-    await meili.wait_for_task((await index.add_documents([old])).task_uid)
-    for path, params in ((JOBS, {}), (f"{JOBS}/facets", {}), (f"{JOBS}/suggest", {"q": "Cook"})):
-        response = await api.get(path, params=params)
-        assert response.status_code == 200 and LEAK not in response.text, path
+    paths = (JOBS, f"{JOBS}?q=onlyoldtoken", f"{JOBS}/facets", f"{JOBS}/suggest?q=Cook")
+
+    async def seed_legacy():
+        meili = get_meili_client()
+        index = meili.index(get_settings().meili_index_name)
+        old = {"id": job_id, "record_id": "a", "source": "indeed", "title": f"Cook {dirty}",
+               "company": dirty, "location_city": dirty, "location_state": dirty,
+               "salary_unit": dirty, "job_category": [dirty], "freshness_ts": 0,
+               "description": "onlyoldtoken"}
+        await meili.wait_for_task((await index.add_documents([old])).task_uid)
+
+    async def blocked():
+        for path in paths:
+            response = await api.get(path)
+            assert response.status_code == 503
+            assert response.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+
+    await _init_index()
+    await get_redis().set("sync:jobs:v2:watermark", datetime.now(UTC).isoformat())
+    await seed_legacy()
+    await blocked()
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncClient, "swap_indexes", AsyncMock(side_effect=RuntimeError("swap")))
+        with pytest.raises(RuntimeError, match="swap"):
+            await reindex("full")
+    assert await get_redis().mget(CHECKPOINT) == [None, None, None]
+    await blocked()
+    await reindex("full")
+    await seed_legacy()  # even an unmarked row on a verified index cannot match
+    for path in paths:
+        response = await api.get(path)
+        assert response.status_code == 200 and LEAK not in response.text
+        body = response.json()
+        assert not body.get("items") and not body.get("total_estimated")
+        if "facets" in body:
+            assert not any(body["facets"]["salary_bucket"].values())
+    await get_meili_client().delete_index_if_exists(get_settings().meili_index_name)
+    await _init_index()
+    await blocked()  # cached responses and Redis proof refer to the replaced index
 
     await api.get(f"{JOBS}/{job_id}")
     [key] = [key async for key in get_redis().scan_iter("*:job:id:*")]
     cached = json.loads(await get_redis().get(key))
-    cached.update(company=dirty, contact=dirty, job_category=[dirty])
+    cached.update(company=dirty, contact=dirty, job_category=[dirty], description="sentinel body")
     await get_redis().set(key, json.dumps(cached))
     response = await api.get(f"{JOBS}/{job_id}")
     assert response.status_code == 200 and LEAK not in response.text
@@ -211,10 +250,15 @@ async def test_upgraded_detail(db, api):
     assert (job["source_job_id"], job["likely_duplicate"]) == (native, True)
     assert job["meta"] == meta
 
-    bad = await add_job(db, "bad", source_job_id="me@example.com",
-                        meta={"detail_status": "page text", "run_id": "two words"})
+    bad = await add_job(
+        db, "name골뱅이domain.com", source="user@domain.컴", source_job_id="me@example.com",
+        link="https://example.com/name%2540domain.com",
+        meta={"detail_status": "page text", "run_id": "two words", "section": "사용자@회사.한국",
+              "record_id": "name골뱅이domain.com", "list_url": "https://ex.org/?k=a%2540b.com"},
+    )
     job = (await api.get(f"{JOBS}/{bad}")).json()
-    assert (job["source_job_id"], job["meta"]) == (None, None)
+    assert (job["record_id"], job["source"]) == ("", "")
+    assert (job["source_job_id"], job["meta"], job["link"]) == (None, None, None)
 
 
 async def test_missing_job_is_404(db, api):
@@ -290,7 +334,7 @@ async def test_filters_and_facets_agree(db, api):
 
 async def test_stats_cover_open_rows_only(db, api):
     await upgrade(db)
-    await add_job(db, "a", job_category=["food"], salary=pay(40000, 60000))
+    await add_job(db, "a", job_category=["food name at domain.ai"], salary=pay(40000, 60000))
     await add_job(db, "b", source="indeed", title="요리사", job_category=["food", "retail"],
                   salary=pay(80000, 100000))
     await add_job(db, "c", source="indeed", salary=pay(20, 25, "hourly"))
@@ -349,7 +393,7 @@ async def test_incremental_publishes_changes(db, api):
 async def test_failed_rebuild_keeps_index(db, api, monkeypatch):
     await add_job(db, "kept")
     await reindex("full")
-    watermark = await get_redis().get(runner.WATERMARK_KEY)
+    checkpoint = await get_redis().mget(CHECKPOINT)
     await add_job(db, "another")
     build = runner.to_meili_doc
 
@@ -357,7 +401,7 @@ async def test_failed_rebuild_keeps_index(db, api, monkeypatch):
         with pytest.raises(failure, match=match):
             await reindex("full")
         assert await listed(api) == ["kept"]
-        assert await get_redis().get(runner.WATERMARK_KEY) == watermark
+        assert await get_redis().mget(CHECKPOINT) == checkpoint
 
     with monkeypatch.context() as patch:  # Meili rejects the documents
         patch.setattr(runner, "to_meili_doc", lambda job: {**build(job), "id": "bad id!"})
@@ -376,9 +420,8 @@ async def test_failed_rebuild_keeps_index(db, api, monkeypatch):
 
 
 async def test_lost_lock_publishes_nothing(db, api, monkeypatch):
+    await upgrade(db)
     await add_job(db, "kept")
-    await reindex("full")
-    watermark = await get_redis().get(runner.WATERMARK_KEY)
     upsert, swap = runner._upsert, AsyncClient.swap_indexes
     lease_left = []
 
@@ -395,22 +438,30 @@ async def test_lost_lock_publishes_nothing(db, api, monkeypatch):
         patch.setattr(AsyncClient, "swap_indexes", recording_swap)
         await reindex("full")
     assert lease_left[0] > 5  # renewed while working
-    watermark = await get_redis().get(runner.WATERMARK_KEY)
+    checkpoint = await get_redis().mget(CHECKPOINT)
+    await add_job(db, "during-full", updated_at=datetime.now(UTC) + timedelta(minutes=1))
 
-    async def stolen_upsert(*args):
-        await upsert(*args)
-        await get_redis().set(runner.LOCK_KEY, "new-owner")
+    async def interrupted(operation, hook):
+        original = getattr(runner, hook)
 
-    monkeypatch.setattr(runner, "_upsert", stolen_upsert)
-    for operation, record_id in (("full", "during-full"), ("incremental", "during-delta")):
+        async def stolen(*args):
+            result = await original(*args)
+            await get_redis().set(runner.LOCK_KEY, "new-owner")
+            return result
+
         await get_redis().delete(runner.LOCK_KEY)
-        await add_job(db, record_id, updated_at=datetime.now(UTC) + timedelta(minutes=1))
-        with pytest.raises(RuntimeError, match="lock lost"):
+        with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="lock lost"):
+            patch.setattr(runner, hook, stolen)
             await reindex(operation)
-        assert await get_redis().get(runner.WATERMARK_KEY) == watermark
-        assert await get_redis().get(runner.LOCK_KEY) == "new-owner"  # not released by us
-        if operation == "full":
-            assert await listed(api, limit=10) == ["kept"]
+        assert await get_redis().mget(CHECKPOINT) == checkpoint
+        assert await get_redis().get(runner.LOCK_KEY) == "new-owner"
+
+    await interrupted("full", "_upsert")
+    await interrupted("full", "_index_exists")
+    assert await listed(api, limit=10) == ["kept"]
+    await db.execute("UPDATE job_postings SET closed = TRUE WHERE record_id = 'kept'")
+    await interrupted("incremental", "_upsert")
+    assert "kept" in await listed(api)  # loss during upsert must prevent the delete
 
 
 async def test_missing_index_forces_rebuild(db, api):

@@ -17,25 +17,26 @@ EXCERPT_MAX = TITLE_MAX = 280
 LANGUAGES = ("korean", "english", "bilingual")
 UNTITLED = "Untitled listing"
 
-# Email redaction is a rule shared with the ETL: decode until stable, then
-# remove addresses including spaced, bracketed and spelled-out forms.
+# Shared with ETL. Fail closed on excessive nesting rather than spending an
+# unbounded number of passes decoding a listing or leaving a hidden address.
+_DECODE_PASSES = 8
 _ZERO_WIDTH = dict.fromkeys(map(ord, "\u00ad\u180e\u200b\u200c\u200d\u200e\u200f\u2060\ufeff"))
 _INLINE_TAG = re.compile(
     r"<!--.*?-->|</?(?:a|abbr|acronym|b|bdi|bdo|big|cite|code|data|del|dfn|em|font|i|ins|kbd|label"
     r"|mark|q|s|samp|small|span|strike|strong|sub|sup|time|tt|u|var|wbr)(?![A-Za-z0-9])[^<>]*>",
     re.IGNORECASE | re.DOTALL,
 )
-_TAG = re.compile(r"</?[A-Za-z][^<>]*>")
+_TAG = re.compile(r"</?(?!(?:at|dot) *>)[a-z][^<>]*>", re.IGNORECASE)
 # Patterns run on whitespace-collapsed text, so " ?" covers any spacing.
 _LOCAL = r"[\w.+%-]{1,64}"
-_AT = r"(?: ?,? ?[@＠] ?,? ?| ?[\[({] ?(?:at|골뱅이) ?[\])}] ?| ?골뱅이 ?)"
-_LABEL = r"[A-Za-z0-9가-힣_-]{1,63}"
-_TLD = r"[A-Za-z]{2,24}(?![A-Za-z])"
-_DOT = r"(?: ?\. ?,? ?| ?, ?\.? ?| ?[\[({] ?(?:dot|\.) ?[\])}] ?| dot )"
+_AT = r"(?: ?,? ?[@＠] ?,? ?| ?[\[({<] ?(?:[@＠]|at|골뱅이) ?[\])}>] ?| ?골뱅이 ?| at )"
+_LABEL = r"[\w-]{1,63}"
+_TLD = r"(?:[^\W\d_]{2,24}|[가-힣])(?![^\W\d_])"
+_DOT = r"(?: ?[.．。,]| \. | ?[\[({<] ?(?:dot|\.) ?[\])}>] ?| (?:dot|점|닷) )"
+# A spaced comma or period may just separate prose (e.g. Duluth, GA).
+_SPACED = r" ?(?:\. ?,?|, ?\.?) ?(?:com|net|org|edu|gov|biz|info|dev|io|ai|co|kr|us|컴|한국)\b"
 _EMAIL = re.compile(
-    rf"{_LOCAL}{_AT}(?:(?:{_LABEL}\.)+{_TLD}|{_LABEL}(?:{_DOT}{_LABEL}){{0,4}}{_DOT}{_TLD}"
-    rf"|{_LABEL} ?닷 ?컴)"
-    rf"|{_LOCAL} at (?:{_LABEL}(?: dot |\.))*{_LABEL} dot {_TLD}"
+    rf"{_LOCAL}{_AT}(?:{_LABEL}(?:{_DOT}|[.,] )){{0,5}}{_LABEL}(?:{_DOT}{_TLD}|{_SPACED}| ?닷 ?컴)"
     r"|[A-Za-z0-9._+-]{1,64} ?골뱅이 ?[A-Za-z0-9-]{2,63}",
     re.IGNORECASE,
 )
@@ -47,14 +48,14 @@ _UNSAFE_PARAM = re.compile(
 )
 
 
-def _decode(text: str) -> str:
+def _decode(text: str) -> str | None:
     """Undo entities, percent-encoding, zero-width characters and markup."""
-    previous = None
-    while text != previous:  # every rewrite shortens the text, so this ends
-        previous = text
-        text = unquote(html.unescape(text)).translate(_ZERO_WIDTH)
-        text = _INLINE_TAG.sub("", text)
-    return " ".join(_TAG.sub(" ", text).split())
+    for _ in range(_DECODE_PASSES):
+        decoded = _INLINE_TAG.sub("", unquote(html.unescape(text)).translate(_ZERO_WIDTH))
+        if decoded == text:
+            return " ".join(_TAG.sub(" ", text).split())
+        text = decoded
+    return None
 
 
 def redact(value: Any) -> str | None:
@@ -64,14 +65,16 @@ def redact(value: Any) -> str | None:
     """
     if not isinstance(value, str):
         return None
-    text = _PHONE.sub("", _EMAIL.sub("", _decode(value)))
+    text = _PHONE.sub("", _EMAIL.sub(" ", _decode(value) or ""))
     return " ".join(text.split()) or None
 
 
 def identifier(value: Any) -> str | None:
     """An ID validated by format (never redacted: many look like phone numbers)."""
     text = str(value) if type(value) is int else value
-    return text if isinstance(text, str) and _IDENTIFIER.fullmatch(text) else None
+    if isinstance(text, str) and _IDENTIFIER.fullmatch(text) and not _EMAIL.search(text):
+        return text
+    return None
 
 
 def clean_title(value: Any) -> str:
@@ -113,7 +116,14 @@ def safe_link(value: Any) -> str | None:
     kept = [(k, v) for k, v in query if not _UNSAFE_PARAM.fullmatch(k)]
     encoded = parts.query if kept == query else urlencode(kept)
     link = urlunsplit((parts.scheme, netloc, parts.path, encoded, parts.fragment))
-    return None if _EMAIL.search(_decode(link)) else link
+    # Form queries also use '+' for spaces. Check retained keys as well as values.
+    for part in (link, *(item for pair in kept for item in pair)):
+        text = _decode(part)
+        if text is None or _EMAIL.search(text):
+            return None
+        if "+" in text and _EMAIL.search(text.replace("+", " ")):
+            return None
+    return link
 
 
 def clean_meta(value: Any) -> dict[str, Any] | None:
@@ -183,8 +193,8 @@ def normalize(row: Mapping[str, Any]) -> dict[str, Any]:
 
     return {
         "id": row["id"],
-        "record_id": row["record_id"],
-        "source": row["source"],
+        "record_id": identifier(row["record_id"]) or "",
+        "source": identifier(row["source"]) or "",
         "title": title,
         "company": redact(row.get("company")),
         "company_inferred": bool(row.get("company_inferred")),

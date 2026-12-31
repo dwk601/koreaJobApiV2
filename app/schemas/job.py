@@ -6,9 +6,9 @@ schemas are added in Tasks 6–8.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from app.records import (
     clean_counts,
@@ -88,6 +88,13 @@ class JobDetail(_Out):
     last_seen: datetime
     closed: bool
     likely_duplicate: bool
+
+    @model_validator(mode="after")
+    def mirror_excerpt(self) -> Self:
+        # Never trust an independently cached legacy body or its original length.
+        self.description = self.excerpt
+        self.description_length = len(self.excerpt or "")
+        return self
 
 
 class SalaryStats(_Out):

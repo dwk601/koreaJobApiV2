@@ -15,7 +15,7 @@ from typing import Any
 # Bumped by sync after every successful change; see app.cache.readthrough.
 GENERATION_KEY = "cache:jobs:generation"
 # Bumped by hand when the cached response shape changes.
-RESPONSE_VERSION = "v2"
+RESPONSE_VERSION = "v3"
 
 
 def _canonicalize(params: dict[str, Any]) -> dict[str, Any]:

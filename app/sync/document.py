@@ -10,6 +10,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, time
 from typing import Any
 
+from app.search.index_config import DOCUMENT_VERSION
+
 
 def _midnight_ts(day: date) -> int:
     return int(datetime.combine(day, time.min, tzinfo=UTC).timestamp())
@@ -21,6 +23,7 @@ def to_meili_doc(job: dict[str, Any]) -> dict[str, Any]:
     location, salary = job["location"], job["salary"]
     return {
         "id": job["id"],
+        "sanitized_version": DOCUMENT_VERSION,
         "record_id": job["record_id"],
         "source": job["source"],
         "title": job["title"],
