@@ -109,3 +109,13 @@ async def api():
     transport = httpx.ASGITransport(app=create_app())
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+
+
+async def upgrade(conn) -> None:
+    """Add the ETL contract's columns to the legacy table."""
+    for ddl in (
+        "source_job_id TEXT", "first_seen TIMESTAMPTZ", "last_seen TIMESTAMPTZ",
+        "closed BOOLEAN NOT NULL DEFAULT FALSE", "last_missed_run_id UUID",
+        "likely_duplicate BOOLEAN NOT NULL DEFAULT FALSE", "excerpt VARCHAR(280)",
+    ):
+        await conn.execute(f"ALTER TABLE job_postings ADD {ddl}")

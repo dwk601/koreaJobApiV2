@@ -28,8 +28,8 @@ _UNSAFE_PARAM = re.compile(
     re.IGNORECASE,
 )
 _META_KEYS = frozenset(
-    {"schema_version", "source", "source_job_id", "native_id", "record_id",
-     "run_id", "section", "list_url", "detail_status"}
+    {"schema_version", "source", "source_job_id", "record_id", "run_id", "section",
+     "list_url", "detail_status"}
 )
 
 

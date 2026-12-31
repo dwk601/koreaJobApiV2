@@ -184,7 +184,10 @@ fewer; derived and redacted from legacy `description` when no excerpt is stored)
 always `null`. Detail responses also carry `source_job_id`, `first_seen`, `last_seen`, `closed` and
 `likely_duplicate`. Closed listings stay available by id and `record_id` but are excluded from
 list, facets, suggestions and stats. Undated listings use `first_seen` for recency and date
-filters, and `post_date_to` is inclusive. Salary buckets count yearly USD salaries only.
+filters, and `post_date_to` is inclusive.
+
+Known limitation: salary filters, sorting and bucket counts compare raw amounts, so hourly, monthly
+and yearly pay are mixed. Salary sorting also stops paging at listings without a salary.
 
 ### `GET /api/v1/jobs`
 

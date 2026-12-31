@@ -111,8 +111,7 @@ def build_salary_bucket_filter(bucket: str) -> str:
         # and explicit nulls.
         return "salary_max IS NULL OR salary_max NOT EXISTS"
     lo, hi = SALARY_BUCKETS[bucket]
-    # Only yearly USD amounts are comparable with the bucket bounds.
-    clauses: list[str] = ['salary_unit = "yearly"', 'salary_currency = "USD"']
+    clauses: list[str] = []
     if lo is not None:
         # Inclusive on the lower edge only for "under_40k"/others (it's a
         # half-open [lo, hi) partition; use >= on lo so buckets are disjoint
@@ -120,4 +119,4 @@ def build_salary_bucket_filter(bucket: str) -> str:
         clauses.append(f"salary_max >= {lo}")
     if hi is not None:
         clauses.append(f"salary_max < {hi}")
-    return " AND ".join(clauses)
+    return " AND ".join(clauses) if clauses else ""
