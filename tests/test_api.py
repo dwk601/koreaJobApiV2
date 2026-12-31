@@ -26,6 +26,7 @@ EMAILS = (
     "sentinel@sentinelmail.com",
     "sentinel @ sentinelmail . com",
     "<b>sentinel</b>@sentinelmail.com",
+    "sen<b>tinel</b>@sentinelmail.com",
     "sen\u200btinel@sentinelmail.com",
     "sentinel%40sentinelmail.com",
     "sentinel%2540sentinelmail.com",
