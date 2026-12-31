@@ -316,7 +316,7 @@ After a DB restore, pause sync, invalidate the watermark and rebuild. Search ret
 the new checkpoint is saved:
 
 ```bash
-redis-cli DEL sync:jobs:v3:watermark
+redis-cli DEL sync:jobs:v4:watermark
 python -m app.sync.cli reindex full
 ```
 
@@ -350,7 +350,7 @@ The old release indexed full listing text and contacts. Deploy in this order:
 
 1. Pause the old ETL and sync workers. Retire old API instances before opening traffic.
 2. Deploy this API. Detail and stats still read Postgres. List/search, facets and suggestions
-   return 503 `UPSTREAM_UNAVAILABLE` (even on cache hits) until the v3 watermark and rebuild
+   return 503 `UPSTREAM_UNAVAILABLE` (even on cache hits) until the v4 watermark and rebuild
    proof match the live index. Neither `init-index` nor a previous release's watermark suffices.
 3. Confirm `sync-init` exited 0 and smoke-test search, not just `/ready` (dependency health).
    If initialization failed, fix the cause and rerun `python -m app.sync.cli reindex full`.
@@ -403,7 +403,7 @@ python -m app.sync.cli reindex full
 or invalidate the watermark to force the next incremental tick to rebuild (search unavailable until then):
 
 ```bash
-redis-cli -u "$REDIS_URL" DEL sync:jobs:v3:watermark
+redis-cli -u "$REDIS_URL" DEL sync:jobs:v4:watermark
 ```
 
 ### One-time Alembic stamp (only needed when provisioning a brand-new Postgres whose schema was populated by the ETL out-of-band)
