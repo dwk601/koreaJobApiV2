@@ -16,7 +16,7 @@ Notes on filter semantics
 """
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 
 from app.schemas.job import JobFacetsQuery, JobListQuery
 
@@ -85,8 +85,9 @@ def build_filters(q: JobListQuery | JobFacetsQuery) -> list[str]:
         # undated listings still participate in the recency window.
         parts.append(f"freshness_ts >= {_date_to_ts(q.post_date_from)}")
     if q.post_date_to:
-        # Inclusive end date: anything before the following UTC midnight.
-        parts.append(f"freshness_ts < {_date_to_ts(q.post_date_to + timedelta(days=1))}")
+        # Inclusive end date: before the following UTC midnight. Added in
+        # seconds because date.max has no next day.
+        parts.append(f"freshness_ts < {_date_to_ts(q.post_date_to) + 86_400}")
     if q.company_inferred is not None:
         parts.append(f"company_inferred = {'true' if q.company_inferred else 'false'}")
 

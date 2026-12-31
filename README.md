@@ -288,7 +288,8 @@ python -m app.sync.cli init-index
 python -m app.sync.cli reindex full
 
 # Delta sync: upserts open rows and deletes closed ones changed since the
-# watermark (minus SYNC_OVERLAP_SECONDS). Rebuilds if no watermark is stored.
+# watermark (minus SYNC_OVERLAP_SECONDS). Rebuilds if the watermark or the
+# index is missing.
 python -m app.sync.cli reindex incremental
 ```
 
@@ -298,7 +299,12 @@ python -m app.sync.cli reindex incremental
 - Nightly 05:00 UTC → `reindex full` (after the 03:00 UTC ETL run)
 
 Both lock the same Redis key (`sync:jobs:lock`, TTL 3600 s). Incremental skips when it is held;
-full waits for it. A failed run keeps the previous index and watermark. Successful changes advance
+full waits for it. The owner renews the lock as it works and stops without publishing if it has
+lost it. A failed run keeps the previous index and watermark.
+
+`updated_at` is a transaction-start time, so incremental re-reads `SYNC_OVERLAP_SECONDS` (one hour)
+behind the watermark. This relies on the ETL keeping every load transaction under 30 minutes; do not
+lower the replay window below that bound. Successful changes advance
 `cache:jobs:generation`, so cached responses are dropped without flushing Redis.
 
 ### Watermark reset
@@ -329,10 +335,28 @@ Deploy the whole stack as a single **Docker Compose** application in Coolify. Th
 | Service     | Role                                                                                   | Alembic          | Restart           |
 | ----------- | -------------------------------------------------------------------------------------- | ---------------- | ----------------- |
 | `api`       | FastAPI behind Coolify's Traefik (auto-TLS via `SERVICE_FQDN_API_8000`).               | `upgrade` (runs) | `unless-stopped`  |
-| `sync-init` | One-shot per deploy: `init-index` + `reindex incremental` (rebuilds if no watermark). | `skip`           | `no`              |
+| `sync-init` | One-shot per deploy: `reindex full` (sanitized rebuild; exits non-zero on failure).    | `skip`           | `no`              |
 | `sync-cron` | Long-running **supercronic**: `*/15` incremental + `0 5 * * *` full, reads `deploy/crontab`. | `skip`       | `unless-stopped`  |
 
 Overlap is safe because `app/sync/runner.py` locks the Redis key `sync:jobs:lock` (TTL = `SYNC_LOCK_TTL`, default 1 h).
+
+### Cutover from the previous release
+
+The old release indexed full listing text and contacts. Deploy in this order:
+
+1. Pause the old ETL so it stops writing.
+2. Deploy this API. Search stays up: every hit and cached response is sanitized on output, but
+   the old index can still *match* on old full text until step 3 finishes.
+3. Confirm `sync-init` exited 0 (the full sanitized rebuild). If it failed, fix the cause and
+   redeploy, or run `python -m app.sync.cli reindex full`.
+4. Run the ETL schema migration.
+5. Before the first ETL load, get the owner's consent for legacy cleanup and take a backup.
+6. Then remove old derived stores (previous Meilisearch dumps/snapshots, Redis persistence files,
+   ETL artifacts and logs).
+
+web-v2 keeps its own fetch cache (job detail 300 s, stats 300 s, facets 120 s, list 60 s,
+suggestions 30 s). Old detail content can be served from it after step 2: redeploy web-v2 or purge
+its cache, then check a job page.
 
 ### Prerequisites
 

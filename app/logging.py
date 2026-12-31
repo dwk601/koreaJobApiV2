@@ -42,11 +42,16 @@ def configure_logging(level: str = "INFO") -> None:
     root.setLevel(log_level)
 
     # Align uvicorn noisy loggers with our formatter.
-    for noisy in ("uvicorn", "uvicorn.error", "uvicorn.access", "sqlalchemy.engine"):
+    for noisy in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         lg = logging.getLogger(noisy)
         lg.handlers = [handler]
         lg.propagate = False
         lg.setLevel(log_level)
+
+    # SQLAlchemy logs result rows at DEBUG, and rows hold listing text and
+    # contacts. Keep it at WARNING whatever the application level is.
+    logging.getLogger("sqlalchemy").setLevel(logging.WARNING)
+    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 
     structlog.configure(
         processors=[

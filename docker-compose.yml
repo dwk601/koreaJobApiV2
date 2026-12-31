@@ -14,10 +14,8 @@
 # ─────────────────────────
 #   api        — FastAPI behind Coolify's Traefik, runs `alembic upgrade
 #                head` on boot. Public (via SERVICE_FQDN_API_8000).
-#   sync-init  — One-shot: creates the Meilisearch index and does an
-#                incremental reindex (a full rebuild when no watermark is
-#                stored, e.g. on a fresh install). Runs on every deploy.
-#                `restart: "no"`.
+#   sync-init  — One-shot: full sanitized index rebuild on every deploy.
+#                Exits non-zero on failure. `restart: "no"`.
 #   sync-cron  — Long-running. `supercronic` reads /app/deploy/crontab and
 #                fires `reindex incremental` every 15 min + `reindex full`
 #                nightly at 05:00 UTC (after the 03:00 UTC ETL run).
@@ -146,13 +144,10 @@ services:
       - default
 
   # ───────────────────────────────────────────────────────────────────────
-  # sync-init — runs ONCE per deploy:
-  #   1. init-index (idempotent create + settings update)
-  #   2. reindex incremental (rebuilds the whole index when no watermark is
-  #      stored; otherwise replays recent changes)
-  # Waits for api to be healthy so alembic has finished first. Never
-  # touches the schema itself (ALEMBIC_MODE=skip) and `restart: "no"` so
-  # it doesn't loop.
+  # sync-init — runs ONCE per deploy: a full, sanitized rebuild into a
+  # temporary index that is swapped in only when complete. The API keeps
+  # serving the previous index (sanitized on output) meanwhile. A failure
+  # exits non-zero so the deploy shows it, and leaves the old index in place.
   # ───────────────────────────────────────────────────────────────────────
   sync-init:
     image: apiv2:latest
@@ -170,30 +165,7 @@ services:
     # must be a null") on some Docker Compose versions (Coolify builder),
     # so we set tini explicitly.
     entrypoint: ["/usr/bin/tini", "--"]
-    # sync-init is best-effort: its job is to seed the Meili index on a
-    # fresh deploy, but it must NOT block production traffic if something
-    # upstream is misconfigured (missing `job_postings` table, wrong
-    # MEILI_MASTER_KEY, unreachable PG/Redis/Meili hostname, …). The
-    # full structlog output from each CLI invocation is still emitted,
-    # so the actual error is visible in `sync-init` logs in Coolify.
-    # sync-cron keeps retrying on its own schedule (every 15 min) and
-    # `app.sync.cli._ensure_index_and_run` re-runs `init-index` before
-    # each reindex, so the seed is self-healing as soon as the root
-    # cause is fixed in Coolify's env tab.
-    command:
-      - /bin/sh
-      - -c
-      - |
-        echo "[sync-init] init-index"
-        if ! python -m app.sync.cli init-index; then
-          echo "[sync-init] init-index FAILED — sync-cron will retry every 15 min; check MEILI_URL/MEILI_MASTER_KEY and managed-Meilisearch connectivity" >&2
-        fi
-        echo "[sync-init] reindex incremental"
-        if ! python -m app.sync.cli reindex incremental; then
-          echo "[sync-init] reindex FAILED — sync-cron will retry every 15 min; check DATABASE_URL, that the job_postings table exists (owned by ETL), and REDIS_URL" >&2
-        fi
-        echo "[sync-init] done (any failures above are non-fatal to the deploy)"
-        exit 0
+    command: ["python", "-m", "app.sync.cli", "reindex", "full"]
     logging: *default_logging
     <<: *default_hardening
     deploy:

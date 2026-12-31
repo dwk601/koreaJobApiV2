@@ -18,7 +18,7 @@ from app.cache.keys import make_key
 from app.cache.readthrough import get_or_set
 from app.config import Settings, get_settings
 from app.exceptions import NotFound, ValidationFailed
-from app.records import UNTITLED, language_of, redact
+from app.records import clean_title, language_of, redact
 from app.repositories import job_postings_pg as repo
 from app.schemas.job import (
     Facets,
@@ -366,12 +366,12 @@ def _hit_to_summary(hit: dict[str, Any]) -> JobSummary:
     if ts:
         post_date = datetime.fromtimestamp(int(ts), tz=UTC).date()
 
-    title = redact(hit.get("title")) or UNTITLED
+    title = clean_title(hit.get("title"))
     return JobSummary(
         id=int(hit["id"]),
         record_id=hit["record_id"],
         title=title,
-        company=redact(hit.get("company")),
+        company=hit.get("company"),
         company_inferred=bool(hit.get("company_inferred", False)),
         location_city=hit.get("location_city"),
         location_state=hit.get("location_state"),

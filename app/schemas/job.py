@@ -6,31 +6,56 @@ schemas are added in Tasks 6–8.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+
+from app.records import (
+    clean_counts,
+    clean_excerpt,
+    clean_list,
+    clean_meta,
+    clean_title,
+    identifier,
+    redact,
+    safe_link,
+)
+
+# Response fields sanitize themselves, so fresh rows, cached JSON and hits from
+# an index written by an older release all pass the same boundary.
+Text = Annotated[str | None, BeforeValidator(redact)]
+Title = Annotated[str, BeforeValidator(clean_title)]
+Excerpt = Annotated[str | None, BeforeValidator(clean_excerpt)]
+Identifier = Annotated[str | None, BeforeValidator(identifier)]
+RequiredIdentifier = Annotated[str, BeforeValidator(lambda v: identifier(v) or "")]
+Counts = Annotated[dict[str, int], BeforeValidator(clean_counts)]
 
 
-class LocationOut(BaseModel):
+class _Out(BaseModel):
+    # A validation error must never carry row content into the logs.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class LocationOut(_Out):
     """Flattened view of the JSONB `location` column."""
 
-    raw: str | None = None
-    city: str | None = None
-    state: str | None = None
+    raw: Text = None
+    city: Text = None
+    state: Text = None
 
 
-class SalaryOut(BaseModel):
+class SalaryOut(_Out):
     """Flattened view of the JSONB `salary` column."""
 
     min: float | None = None
     max: float | None = None
-    unit: str | None = None
-    currency: str | None = None
+    unit: Text = None
+    currency: Text = None
     parsed: bool = False
-    raw: str | None = None
+    raw: Text = None
 
 
-class JobDetail(BaseModel):
+class JobDetail(_Out):
     """Full detail response, built by :func:`app.records.normalize`.
 
     ``description`` mirrors ``excerpt`` for older clients; ``contact`` is
@@ -38,34 +63,34 @@ class JobDetail(BaseModel):
     """
 
     id: int
-    record_id: str
-    source: str
-    title: str
-    company: str | None
+    record_id: RequiredIdentifier
+    source: RequiredIdentifier
+    title: Title
+    company: Text
     company_inferred: bool
     location: LocationOut
     salary: SalaryOut
-    description: str | None
-    excerpt: str | None
+    description: Excerpt
+    excerpt: Excerpt
     description_length: int
-    job_category: list[str]
+    job_category: Annotated[list[str], BeforeValidator(clean_list)]
     language: Literal["korean", "english", "bilingual"]
     post_date: date | None
-    post_date_raw: str | None
-    link: str | None
-    contact: None = None
+    post_date_raw: Text
+    link: Annotated[str | None, BeforeValidator(safe_link)]
+    contact: Annotated[None, BeforeValidator(lambda _: None)] = None
     scraped_at: datetime
-    meta: dict | None
+    meta: Annotated[dict | None, BeforeValidator(clean_meta)]
     created_at: datetime
     updated_at: datetime
-    source_job_id: str | None
+    source_job_id: Identifier
     first_seen: datetime
     last_seen: datetime
     closed: bool
     likely_duplicate: bool
 
 
-class SalaryStats(BaseModel):
+class SalaryStats(_Out):
     """Aggregated salary statistics (yearly parsed rows only)."""
 
     min_salary: float | None = None
@@ -74,13 +99,13 @@ class SalaryStats(BaseModel):
     sample_size: int = 0
 
 
-class StatsResponse(BaseModel):
+class StatsResponse(_Out):
     """Aggregated counts and salary stats across the whole table."""
 
     total_jobs: int
-    by_source: dict[str, int] = Field(default_factory=dict)
-    by_language: dict[str, int] = Field(default_factory=dict)
-    by_category: dict[str, int] = Field(default_factory=dict)
+    by_source: Counts = Field(default_factory=dict)
+    by_language: Counts = Field(default_factory=dict)
+    by_category: Counts = Field(default_factory=dict)
     salary_stats: SalaryStats = Field(default_factory=SalaryStats)
 
 
@@ -124,37 +149,37 @@ class JobListQuery(BaseModel):
         return "relevance" if (self.q and self.q.strip()) else "newest"
 
 
-class JobSummary(BaseModel):
+class JobSummary(_Out):
     """Lean row for list/search responses."""
 
     id: int
-    record_id: str
-    title: str
-    company: str | None = None
+    record_id: RequiredIdentifier
+    title: Title
+    company: Text = None
     company_inferred: bool = False
-    location_city: str | None = None
-    location_state: str | None = None
+    location_city: Text = None
+    location_state: Text = None
     salary_min: float | None = None
     salary_max: float | None = None
-    salary_unit: str | None = None
-    salary_currency: str | None = None
+    salary_unit: Text = None
+    salary_currency: Text = None
     language: Literal["korean", "english", "bilingual"]
     post_date: date | None = None
-    source: str
+    source: RequiredIdentifier
     likely_duplicate: bool = False
 
 
-class Facets(BaseModel):
+class Facets(_Out):
     """Counts for the current filter context."""
 
-    source: dict[str, int] = Field(default_factory=dict)
-    language: dict[str, int] = Field(default_factory=dict)
-    job_category: dict[str, int] = Field(default_factory=dict)
-    location_state: dict[str, int] = Field(default_factory=dict)
-    salary_bucket: dict[str, int] = Field(default_factory=dict)
+    source: Counts = Field(default_factory=dict)
+    language: Counts = Field(default_factory=dict)
+    job_category: Counts = Field(default_factory=dict)
+    location_state: Counts = Field(default_factory=dict)
+    salary_bucket: Counts = Field(default_factory=dict)
 
 
-class FacetsResponse(BaseModel):
+class FacetsResponse(_Out):
     """Response for ``GET /api/v1/jobs/facets``.
 
     Identical fields to :class:`Facets` plus a total count of hits that
@@ -190,7 +215,7 @@ class JobFacetsQuery(BaseModel):
     company_inferred: bool | None = None
 
 
-class JobListResponse(BaseModel):
+class JobListResponse(_Out):
     """Response for ``GET /api/v1/jobs``."""
 
     items: list[JobSummary]
@@ -202,10 +227,10 @@ class JobListResponse(BaseModel):
 # ─────────────── Suggest (Task 7) ───────────────
 
 
-class Suggestion(BaseModel):
-    value: str
+class Suggestion(_Out):
+    value: Annotated[str, BeforeValidator(lambda v: redact(v) or "")]
     type: str  # "title" | "company"
 
 
-class SuggestResponse(BaseModel):
+class SuggestResponse(_Out):
     items: list[Suggestion] = Field(default_factory=list)

@@ -61,7 +61,9 @@ async def _init_index() -> None:
 
         async def _update() -> None:
             task = await index.update_settings(build_index_settings())
-            await client.wait_for_task(task.task_uid, timeout_in_ms=60_000)
+            await client.wait_for_task(
+                task.task_uid, timeout_in_ms=60_000, raise_for_status=True
+            )
 
         await with_retries("meili.update_settings", _update)
 
@@ -82,8 +84,11 @@ def init_index() -> None:
 
 
 async def _ensure_index_and_run(op: str) -> dict[str, int]:
-    """Shared prelude for reindex commands: ensure index + open clients."""
-    await _init_index()  # idempotent; resets module client in finally
+    """Open clients and run one reindex.
+
+    The live index is not touched here: a rebuild brings its own settings, and
+    a delta that finds no index rebuilds under the lock.
+    """
     sm = get_sessionmaker()
     meili = get_meili_client()
     redis = get_redis()
