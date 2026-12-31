@@ -35,8 +35,11 @@ _TLD = r"(?:[^\W\d_]{2,24}|[가-힣])(?![^\W\d_])"
 _DOT = r"(?: ?[.．。,]| \. | ?[\[({<] ?(?:dot|\.) ?[\])}>] ?| (?:dot|점|닷) )"
 # A spaced comma or period may just separate prose (e.g. Duluth, GA).
 _SPACED = r" ?(?:\. ?,?|, ?\.?) ?(?:com|net|org|edu|gov|biz|info|dev|io|ai|co|kr|us|컴|한국)\b"
+# A line break can split the final domain label. Allow one collapsed gap
+# there, without joining ordinary words elsewhere in the listing.
 _EMAIL = re.compile(
-    rf"{_LOCAL}{_AT}(?:{_LABEL}(?:{_DOT}|[.,] )){{0,5}}{_LABEL}(?:{_DOT}{_TLD}|{_SPACED}| ?닷 ?컴)"
+    rf"{_LOCAL}{_AT}(?:{_LABEL}(?:{_DOT}|[.,] )){{0,5}}"
+    rf"{_LABEL}(?: {_LABEL})?(?:{_DOT}{_TLD}|{_SPACED}| ?닷 ?컴)"
     r"|[A-Za-z0-9._+-]{1,64} ?골뱅이 ?[A-Za-z0-9-]{2,63}",
     re.IGNORECASE,
 )
@@ -165,10 +168,10 @@ def _cut(text: str, limit: int) -> str | None:
 
 def excerpt_of(row: Mapping[str, Any]) -> str | None:
     """The stored excerpt, else a genuinely shortened one from legacy text."""
-    if stored := redact(row.get("excerpt")):
+    stored = redact(row.get("excerpt"))
+    text = redact(row.get("description"))
+    if stored and stored != text:
         return _cut(stored, EXCERPT_MAX)
-    raw = row.get("description")
-    text = redact(raw)
     if not text:
         return None
     # At most two thirds, so a short description is never returned whole.

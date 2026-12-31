@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from meilisearch_python_sdk import AsyncClient
 from meilisearch_python_sdk.errors import MeilisearchTaskFailedError
@@ -25,6 +27,7 @@ JOBS = "/api/v1/jobs"
 CHECKPOINT = (runner.GENERATION_KEY, runner.WATERMARK_KEY, runner.READY_KEY)
 # Every way of writing an address that the shared ETL/API rule must remove.
 EMAILS = (
+    *(f"sentinel@exam{gap}ple.com" for gap in ("<br>", "<br/>", "<br />", " ", "\n")),
     "sentinel@sentinelmail.com",
     "sentinel @ sentinelmail . com",
     "<b>sentinel</b>@sentinelmail.com",
@@ -101,14 +104,24 @@ async def test_legacy_detail(db, api):
     await reindex("full")
     listing = await api.get(JOBS)
     assert listing.status_code == 200 and LEAK not in listing.text
+    facets = (await api.get(f"{JOBS}/facets")).json()["facets"]
+    assert facets["job_category"] == dict.fromkeys(BENIGN, 1)
 
 
 async def test_debug_logs_hold_no_rows(db, api, capsys):
-    await add_job(db, "a", description="Public excerpt with a private tail: sentinel text",
+    await upgrade(db)
+    body = "Public excerpt with a private tail: sentinel text hidden."
+    await add_job(db, "a", description=body, excerpt=body, job_category=list(EMAILS),
+                  meta={"section": "Day<br>shift sentinel@exam ple.com"},
                   company="sentinel<at>example.com", contact="sentinel@example.com")
     configure_logging("DEBUG")
     try:
-        assert (await api.get(f"{JOBS}/record/a")).status_code == 200
+        for _ in range(2):  # cold and warm detail
+            response = await api.get(f"{JOBS}/record/a")
+            assert response.status_code == 200 and LEAK not in response.text
+            job = response.json()
+            assert job["meta"] == {"section": "Day shift"}
+            assert job["description"] == job["excerpt"] != body
         await reindex("full")
         docs = await get_meili_client().index(get_settings().meili_index_name).get_documents()
         keys = [key async for key in get_redis().scan_iter("*:job:*")]
@@ -139,7 +152,7 @@ async def test_old_index_and_cache_are_sanitized(db, api, monkeypatch):
             assert response.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
 
     await _init_index()
-    await get_redis().set("sync:jobs:v2:watermark", datetime.now(UTC).isoformat())
+    await get_redis().set("sync:jobs:v3:watermark", datetime.now(UTC).isoformat())
     await seed_legacy()
     await blocked()
     with monkeypatch.context() as patch:
@@ -163,6 +176,7 @@ async def test_old_index_and_cache_are_sanitized(db, api, monkeypatch):
 
     await api.get(f"{JOBS}/{job_id}")
     [key] = [key async for key in get_redis().scan_iter("*:job:id:*")]
+    assert not key.startswith("v3:")
     cached = json.loads(await get_redis().get(key))
     cached.update(company=dirty, contact=dirty, job_category=[dirty], description="sentinel body")
     await get_redis().set(key, json.dumps(cached))
@@ -253,10 +267,12 @@ async def test_upgraded_detail(db, api):
     bad = await add_job(
         db, "name골뱅이domain.com", source="user@domain.컴", source_job_id="me@example.com",
         link="https://example.com/name%2540domain.com",
+        description="Whole<br>body", excerpt="Whole body",
         meta={"detail_status": "page text", "run_id": "two words", "section": "사용자@회사.한국",
               "record_id": "name골뱅이domain.com", "list_url": "https://ex.org/?k=a%2540b.com"},
     )
     job = (await api.get(f"{JOBS}/{bad}")).json()
+    assert job["excerpt"] != "Whole body"
     assert (job["record_id"], job["source"]) == ("", "")
     assert (job["source_job_id"], job["meta"], job["link"]) == (None, None, None)
 
@@ -264,6 +280,33 @@ async def test_upgraded_detail(db, api):
 async def test_missing_job_is_404(db, api):
     for path in (f"{JOBS}/99", f"{JOBS}/record/nope"):
         assert (await api.get(path)).status_code == 404
+
+    # Capture the server separately: ASGITransport misses Uvicorn's access log.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}{JOBS}/record"
+        fd = sock.fileno()
+        cmd = [sys.executable, "-B", "-m", "uvicorn", "app.main:app", "--fd", str(fd)]
+        with subprocess.Popen(cmd, pass_fds=(fd,), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as server:
+            try:
+                for at in ("@", "%40"):
+                    response = httpx.get(f"{url}/sentinel{at}example.com", timeout=10,
+                                         headers={"X-Request-ID": "record-test"})
+                    assert response.status_code == 404
+                    assert response.headers["X-Request-ID"] == "record-test"
+            finally:
+                server.terminate()
+                output, _ = server.communicate(timeout=10)
+    assert LEAK not in output
+    events = [json.loads(line) for line in output.splitlines() if '"request.' in line]
+    assert [(e["event"], e.get("status")) for e in events] == [
+        ("request.start", None), ("request.end", 404),
+    ] * 2
+    for event in events:
+        assert event["request_id"] == "record-test"
+        assert event["path"] == JOBS + "/record/{record_id}"
 
 
 async def test_rate_limit_is_per_client(db, api, monkeypatch):

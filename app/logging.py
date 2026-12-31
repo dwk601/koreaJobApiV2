@@ -42,11 +42,14 @@ def configure_logging(level: str = "INFO") -> None:
     root.setLevel(log_level)
 
     # Align uvicorn noisy loggers with our formatter.
-    for noisy in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+    for noisy in ("uvicorn", "uvicorn.error"):
         lg = logging.getLogger(noisy)
         lg.handlers = [handler]
         lg.propagate = False
         lg.setLevel(log_level)
+
+    # RequestIDMiddleware emits structured access events without raw URLs.
+    logging.getLogger("uvicorn.access").disabled = True
 
     # SQLAlchemy logs result rows at DEBUG, and rows hold listing text and
     # contacts. Keep it at WARNING whatever the application level is.

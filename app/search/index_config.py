@@ -16,7 +16,7 @@ from redis.asyncio import Redis
 
 # Version both the per-document filter and the full rebuild checkpoint. Applying
 # settings to an old index does not mark its documents or establish readiness.
-DOCUMENT_VERSION = 3
+DOCUMENT_VERSION = 4
 VERSION_FILTER = f"sanitized_version = {DOCUMENT_VERSION}"
 WATERMARK_KEY = f"sync:jobs:v{DOCUMENT_VERSION}:watermark"
 READY_KEY = f"sync:jobs:v{DOCUMENT_VERSION}:ready"
