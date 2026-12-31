@@ -156,7 +156,7 @@ async def test_newest_pages_cover_every_row(db, api):
     midnight = datetime(2026, 1, 10, tzinfo=UTC)
     for number in (1, 2, 3):
         await add_job(db, f"dated-{number}", post_date=day)
-        await add_job(db, f"undated-{number}", created_at=midnight)
+        await add_job(db, f"undated-{number}", created_at=midnight, scraped_at=midnight)
     await add_job(db, "older", post_date=day - timedelta(days=1))
     await reindex("full")
     tied = [f"{kind}-{n}" for n in (3, 2, 1) for kind in ("undated", "dated")]

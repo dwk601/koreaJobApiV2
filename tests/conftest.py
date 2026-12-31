@@ -17,7 +17,7 @@ from app.cache.redis_client import close_redis
 from app.config import get_settings
 from app.db.engine import close_engine
 from app.main import create_app
-from app.search.meili import close_meili
+from app.search.meili import close_meili, get_meili_client
 
 SCHEMA = (Path(__file__).parent / "fixtures" / "etl_schema.sql").read_text(encoding="utf-8")
 SERVICES = {  # image, port, tmpfs data dir, environment
@@ -79,6 +79,7 @@ async def db(services, monkeypatch):
 
     await _until_ready(_meili)
     await _until_ready(_redis)
+    await get_meili_client().delete_index_if_exists(get_settings().meili_index_name)
     conn = await _until_ready(lambda: asyncpg.connect(dsn))
     await conn.execute("DROP TABLE IF EXISTS job_postings; " + SCHEMA)
     try:
