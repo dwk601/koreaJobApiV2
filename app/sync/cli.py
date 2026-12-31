@@ -100,7 +100,7 @@ async def _ensure_index_and_run(op: str) -> dict[str, int]:
 
 @reindex_app.command("full")
 def reindex_full() -> None:
-    """Push every row from Postgres to Meilisearch."""
+    """Rebuild the index from the open Postgres rows and swap it in."""
     configure_logging(get_settings().log_level)
     result = asyncio.run(_ensure_index_and_run("full"))
     typer.echo(f"full reindex: {result}")
@@ -108,7 +108,7 @@ def reindex_full() -> None:
 
 @reindex_app.command("incremental")
 def reindex_incremental() -> None:
-    """Push rows whose ``updated_at`` is past the stored watermark."""
+    """Apply rows changed since the stored watermark."""
     configure_logging(get_settings().log_level)
     result = asyncio.run(_ensure_index_and_run("incremental"))
     typer.echo(f"incremental reindex: {result}")

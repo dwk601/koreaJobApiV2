@@ -7,6 +7,8 @@ are added in Task 9; rate-limiting uses the same pool in Task 10.
 from __future__ import annotations
 
 from redis.asyncio import ConnectionPool, Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 
 from app.config import Settings, get_settings
 
@@ -24,6 +26,8 @@ def get_redis(settings: Settings | None = None) -> Redis:
             max_connections=settings.redis_max_connections,
             socket_timeout=settings.redis_socket_timeout,
             socket_connect_timeout=settings.redis_socket_connect_timeout,
+            # Callers fail open; retrying would only delay the response.
+            retry=Retry(NoBackoff(), 0),
             decode_responses=True,
         )
         _redis = Redis(connection_pool=_pool)

@@ -18,6 +18,7 @@ from app.cache.keys import make_key
 from app.cache.readthrough import get_or_set
 from app.config import Settings, get_settings
 from app.exceptions import NotFound, ValidationFailed
+from app.records import UNTITLED, language_of, redact
 from app.repositories import job_postings_pg as repo
 from app.schemas.job import (
     Facets,
@@ -220,7 +221,7 @@ class JobService:
         # from Meili but lets titles win when the same string appears in both.
         for kind in ("title", "company"):
             for hit in res.hits:
-                value = (hit.get(kind) or "").strip()
+                value = redact(hit.get(kind))
                 if not value:
                     continue
                 normalized = value.casefold()
@@ -365,11 +366,12 @@ def _hit_to_summary(hit: dict[str, Any]) -> JobSummary:
     if ts:
         post_date = datetime.fromtimestamp(int(ts), tz=UTC).date()
 
+    title = redact(hit.get("title")) or UNTITLED
     return JobSummary(
         id=int(hit["id"]),
         record_id=hit["record_id"],
-        title=hit.get("title"),
-        company=hit.get("company"),
+        title=title,
+        company=redact(hit.get("company")),
         company_inferred=bool(hit.get("company_inferred", False)),
         location_city=hit.get("location_city"),
         location_state=hit.get("location_state"),
@@ -377,7 +379,8 @@ def _hit_to_summary(hit: dict[str, Any]) -> JobSummary:
         salary_max=hit.get("salary_max"),
         salary_unit=hit.get("salary_unit"),
         salary_currency=hit.get("salary_currency"),
-        language=hit.get("language"),
+        language=language_of(hit.get("language"), title),
         post_date=post_date,
         source=hit["source"],
+        likely_duplicate=bool(hit.get("likely_duplicate", False)),
     )

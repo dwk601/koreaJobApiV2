@@ -16,7 +16,7 @@ Notes on filter semantics
 """
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from app.schemas.job import JobFacetsQuery, JobListQuery
 
@@ -35,7 +35,7 @@ SALARY_BUCKETS: dict[str, tuple[float | None, float | None]] = {
 # Sort expressions keyed by the public ``sort`` value.
 #
 # ``newest`` sorts by ``freshness_ts`` (= ``post_date_ts`` when present, else
-# ``scraped_at``) so listings without a parsed ``post_date`` still appear in
+# ``first_seen``) so listings without a parsed ``post_date`` still appear in
 # recency-ordered results instead of sinking to the epoch-0 floor.
 SORT_EXPRESSIONS: dict[str, list[str]] = {
     "relevance":   [],
@@ -81,11 +81,12 @@ def build_filters(q: JobListQuery | JobFacetsQuery) -> list[str]:
     if q.salary_currency:
         parts.append(f"salary_currency = {_fmt_str(q.salary_currency)}")
     if q.post_date_from:
-        # Filter on freshness (post_date when present, else scraped_at) so
+        # Filter on freshness (post_date when present, else first_seen) so
         # undated listings still participate in the recency window.
         parts.append(f"freshness_ts >= {_date_to_ts(q.post_date_from)}")
     if q.post_date_to:
-        parts.append(f"freshness_ts <= {_date_to_ts(q.post_date_to)}")
+        # Inclusive end date: anything before the following UTC midnight.
+        parts.append(f"freshness_ts < {_date_to_ts(q.post_date_to + timedelta(days=1))}")
     if q.company_inferred is not None:
         parts.append(f"company_inferred = {'true' if q.company_inferred else 'false'}")
 
@@ -110,7 +111,8 @@ def build_salary_bucket_filter(bucket: str) -> str:
         # and explicit nulls.
         return "salary_max IS NULL OR salary_max NOT EXISTS"
     lo, hi = SALARY_BUCKETS[bucket]
-    clauses: list[str] = []
+    # Only yearly USD amounts are comparable with the bucket bounds.
+    clauses: list[str] = ['salary_unit = "yearly"', 'salary_currency = "USD"']
     if lo is not None:
         # Inclusive on the lower edge only for "under_40k"/others (it's a
         # half-open [lo, hi) partition; use >= on lo so buckets are disjoint
@@ -118,4 +120,4 @@ def build_salary_bucket_filter(bucket: str) -> str:
         clauses.append(f"salary_max >= {lo}")
     if hi is not None:
         clauses.append(f"salary_max < {hi}")
-    return " AND ".join(clauses) if clauses else ""
+    return " AND ".join(clauses)

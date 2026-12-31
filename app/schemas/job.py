@@ -6,6 +6,7 @@ schemas are added in Tasks 6–8.
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,35 +26,43 @@ class SalaryOut(BaseModel):
     max: float | None = None
     unit: str | None = None
     currency: str | None = None
-    parsed: bool | None = None
+    parsed: bool = False
     raw: str | None = None
 
 
 class JobDetail(BaseModel):
-    """Full detail response for a single job posting."""
+    """Full detail response, built by :func:`app.records.normalize`.
 
-    model_config = ConfigDict(from_attributes=True)
+    ``description`` mirrors ``excerpt`` for older clients; ``contact`` is
+    always null.
+    """
 
     id: int
     record_id: str
     source: str
-    title: str | None
+    title: str
     company: str | None
     company_inferred: bool
-    location: LocationOut | None
-    salary: SalaryOut | None
+    location: LocationOut
+    salary: SalaryOut
     description: str | None
-    description_length: int | None
-    job_category: list[str] | None
-    language: str | None
+    excerpt: str | None
+    description_length: int
+    job_category: list[str]
+    language: Literal["korean", "english", "bilingual"]
     post_date: date | None
     post_date_raw: str | None
     link: str | None
-    contact: str | None
+    contact: None = None
     scraped_at: datetime
     meta: dict | None
     created_at: datetime
     updated_at: datetime
+    source_job_id: str | None
+    first_seen: datetime
+    last_seen: datetime
+    closed: bool
+    likely_duplicate: bool
 
 
 class SalaryStats(BaseModel):
@@ -120,7 +129,7 @@ class JobSummary(BaseModel):
 
     id: int
     record_id: str
-    title: str | None = None
+    title: str
     company: str | None = None
     company_inferred: bool = False
     location_city: str | None = None
@@ -129,9 +138,10 @@ class JobSummary(BaseModel):
     salary_max: float | None = None
     salary_unit: str | None = None
     salary_currency: str | None = None
-    language: str | None = None
+    language: Literal["korean", "english", "bilingual"]
     post_date: date | None = None
     source: str
+    likely_duplicate: bool = False
 
 
 class Facets(BaseModel):

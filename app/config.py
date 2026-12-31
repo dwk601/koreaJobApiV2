@@ -37,8 +37,9 @@ class Settings(BaseSettings):
     # ─────── Redis ───────
     redis_url: str = "redis://localhost:6379/0"
     redis_max_connections: int = 10
-    redis_socket_timeout: int = 5
-    redis_socket_connect_timeout: int = 5
+    # Short on purpose: an unreachable Redis must not stall requests.
+    redis_socket_timeout: float = 1.0
+    redis_socket_connect_timeout: float = 1.0
 
     # ─────── Meilisearch ───────
     meili_url: str = "http://localhost:7700"
@@ -68,7 +69,7 @@ class Settings(BaseSettings):
     # ─────── Sync worker ───────
     sync_batch_size: int = 500
     sync_lock_ttl: int = 3600
-    sync_description_max_bytes: int = 4096
+    sync_overlap_seconds: int = 3600
 
     @field_validator("cors_origins", mode="before")
     @classmethod

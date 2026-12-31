@@ -15,12 +15,12 @@
 #   api        — FastAPI behind Coolify's Traefik, runs `alembic upgrade
 #                head` on boot. Public (via SERVICE_FQDN_API_8000).
 #   sync-init  — One-shot: creates the Meilisearch index and does an
-#                initial incremental reindex (which seeds everything on a
-#                fresh index, because the Redis watermark starts at epoch
-#                0). Runs on every deploy. `restart: "no"`.
+#                incremental reindex (a full rebuild when no watermark is
+#                stored, e.g. on a fresh install). Runs on every deploy.
+#                `restart: "no"`.
 #   sync-cron  — Long-running. `supercronic` reads /app/deploy/crontab and
 #                fires `reindex incremental` every 15 min + `reindex full`
-#                nightly at 03:00 UTC.
+#                nightly at 05:00 UTC (after the 03:00 UTC ETL run).
 #
 # External Coolify resources
 # ──────────────────────────
@@ -61,8 +61,8 @@ x-app-env: &app_env
   DATABASE_URL: ${DATABASE_URL}
   REDIS_URL: ${REDIS_URL}
   REDIS_MAX_CONNECTIONS: ${REDIS_MAX_CONNECTIONS:-20}
-  REDIS_SOCKET_TIMEOUT: ${REDIS_SOCKET_TIMEOUT:-5}
-  REDIS_SOCKET_CONNECT_TIMEOUT: ${REDIS_SOCKET_CONNECT_TIMEOUT:-5}
+  REDIS_SOCKET_TIMEOUT: ${REDIS_SOCKET_TIMEOUT:-1}
+  REDIS_SOCKET_CONNECT_TIMEOUT: ${REDIS_SOCKET_CONNECT_TIMEOUT:-1}
 
   MEILI_URL: ${MEILI_URL}
   MEILI_MASTER_KEY: ${MEILI_MASTER_KEY}
@@ -84,7 +84,7 @@ x-app-env: &app_env
 
   SYNC_BATCH_SIZE: ${SYNC_BATCH_SIZE:-500}
   SYNC_LOCK_TTL: ${SYNC_LOCK_TTL:-3600}
-  SYNC_DESCRIPTION_MAX_BYTES: ${SYNC_DESCRIPTION_MAX_BYTES:-4096}
+  SYNC_OVERLAP_SECONDS: ${SYNC_OVERLAP_SECONDS:-3600}
 
 # ─── Shared logging anchor — JSON with rotation, avoids disk fill ────────
 x-logging: &default_logging
@@ -148,8 +148,8 @@ services:
   # ───────────────────────────────────────────────────────────────────────
   # sync-init — runs ONCE per deploy:
   #   1. init-index (idempotent create + settings update)
-  #   2. reindex incremental (seeds everything on fresh install because
-  #      the watermark defaults to epoch 0; no-op when caught up)
+  #   2. reindex incremental (rebuilds the whole index when no watermark is
+  #      stored; otherwise replays recent changes)
   # Waits for api to be healthy so alembic has finished first. Never
   # touches the schema itself (ALEMBIC_MODE=skip) and `restart: "no"` so
   # it doesn't loop.
@@ -208,7 +208,7 @@ services:
 
   # ───────────────────────────────────────────────────────────────────────
   # sync-cron — long-running supercronic. Reads /app/deploy/crontab, runs
-  # `reindex incremental` every 15 min and `reindex full` nightly at 03:00
+  # `reindex incremental` every 15 min and `reindex full` nightly at 05:00
   # UTC. Starts only after sync-init has exited 0 so the index is ready.
   # ───────────────────────────────────────────────────────────────────────
   sync-cron:

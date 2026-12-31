@@ -3,19 +3,19 @@
 #
 # Scheduling rationale:
 #   * Every 15 min → `reindex incremental`
-#       Fast delta push: only rows whose `updated_at` advanced past the
-#       Redis-stored watermark (`sync:jobs:watermark`).
-#   * Every day at 03:00 → `reindex full`
-#       Safety net against drift: rebuilds the Meilisearch index from
-#       Postgres, wipes and re-pushes every row.
+#       Fast delta: upserts open rows and deletes closed rows changed since
+#       the Redis-stored watermark (`sync:jobs:v2:watermark`).
+#   * Every day at 05:00 → `reindex full` (after the 03:00 UTC ETL run)
+#       Safety net against drift: builds a temporary index from the open
+#       rows and atomically swaps it in.
 #
 # Overlap safety:
-#   Both commands call into app/sync/runner.py, which advisory-locks
-#   the Redis key `sync:jobs:lock` (TTL = SYNC_LOCK_TTL seconds, default
-#   3600). If the one-shot `sync-init` (run on every Coolify deploy) is
-#   still working when a scheduled tick fires, the tick short-circuits
-#   with a `sync.*.lock_held` log line and exits 0 — no contention, no
-#   duplicate writes.
+#   Both commands call into app/sync/runner.py, which locks the Redis key
+#   `sync:jobs:lock` with an owned token (TTL = SYNC_LOCK_TTL seconds,
+#   default 3600). An incremental tick that finds it held logs
+#   `sync.incremental.lock_held` and exits 0. A full rebuild waits for the
+#   lock instead (05:00 collides with a tick) and fails loudly if it never
+#   gets it.
 #
 # Timezone:
 #   supercronic interprets schedules in the container's local time.
@@ -31,4 +31,4 @@
 #   └───────────────────── minute (0–59)
 
 */15 * * * * /app/.venv/bin/python -m app.sync.cli reindex incremental
-0   3 * * * /app/.venv/bin/python -m app.sync.cli reindex full
+0   5 * * * /app/.venv/bin/python -m app.sync.cli reindex full
